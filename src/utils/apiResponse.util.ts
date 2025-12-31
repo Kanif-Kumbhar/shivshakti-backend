@@ -10,11 +10,20 @@ export class ApiResponse {
   }
 
   static error(res: Response, message = 'Error', statusCode = 500, errors?: unknown): Response {
-    return res.status(statusCode).json({
+    const response: {
+      success: boolean;
+      message: string;
+      errors?: unknown;
+    } = {
       success: false,
       message,
-      ...(errors && { errors }),
-    });
+    };
+
+    if (errors !== undefined) {
+      response.errors = errors;
+    }
+
+    return res.status(statusCode).json(response);
   }
 
   static validationError(res: Response, errors: unknown): Response {
