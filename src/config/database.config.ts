@@ -2,11 +2,11 @@ import { supabase } from './supabase.config';
 import { logger } from '../utils/logger.util';
 
 export class DatabaseConfig {
-  // Initialize database with schema
+  // Initialize database connection
   static async initialize(): Promise<void> {
     try {
       // Test connection
-      const { data, error } = await supabase.from('users').select('count').limit(1);
+      const { error } = await supabase.from('users').select('count').limit(1);
 
       if (error) throw error;
 
@@ -27,7 +27,7 @@ export class DatabaseConfig {
     }
   }
 
-  // Clean expired tokens (call this periodically)
+  // Clean expired tokens
   static async cleanExpiredTokens(): Promise<void> {
     try {
       const { error } = await supabase.rpc('clean_expired_refresh_tokens');
@@ -46,18 +46,6 @@ export class DatabaseConfig {
       logger.info('Expired sessions cleaned');
     } catch (error) {
       logger.error('Failed to clean expired sessions', error);
-    }
-  }
-
-  // Get database statistics
-  static async getStatistics(): Promise<unknown> {
-    try {
-      const { data, error } = await supabase.from('user_statistics').select('*');
-      if (error) throw error;
-      return data;
-    } catch (error) {
-      logger.error('Failed to get statistics', error);
-      return null;
     }
   }
 }

@@ -21,8 +21,13 @@ export interface IUser {
   verifiedAt?: Date;
   agreementAccepted: boolean;
   agreementAcceptedAt?: Date;
+  encryptedRecoveryKey?: string;
+  recoveryKeySalt?: string;
+  isActive: boolean;
+  lastLoginAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  deletedAt?: Date;
 }
 
 export interface IUserCreateInput {

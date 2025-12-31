@@ -8,6 +8,9 @@ export const CONFIG = {
   JWT_REFRESH_SECRET: process.env.JWT_REFRESH_SECRET!,
   JWT_REFRESH_EXPIRES_IN: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
 
+  // Recovery key
+  RECOVERY_KEY_SECRET: process.env.RECOVERY_KEY_SECRET!,
+
   // Test credentials
   TEST_PHONE: process.env.TEST_PHONE || '+919999999999',
   TEST_OTP: process.env.TEST_OTP || '123456',
@@ -30,6 +33,7 @@ export function validateEnv(): void {
     'FIREBASE_CLIENT_EMAIL',
     'JWT_SECRET',
     'JWT_REFRESH_SECRET',
+    'RECOVERY_KEY_SECRET',
   ];
 
   const missing = required.filter((key) => !process.env[key]);
