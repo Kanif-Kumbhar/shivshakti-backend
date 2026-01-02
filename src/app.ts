@@ -76,16 +76,6 @@ app.get('/health', async (_req, res) => {
   });
 });
 
-// Metrics endpoint (for monitoring)
-app.get('/metrics', async (_req, res) => {
-  const stats = await DatabaseConfig.getStatistics();
-  res.json({
-    stats,
-    memory: process.memoryUsage(),
-    uptime: process.uptime(),
-  });
-});
-
 // API routes
 app.use('/api/auth', authRoutes);
 app.use('/api/leader', leaderRoutes);

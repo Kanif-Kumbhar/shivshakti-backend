@@ -3,6 +3,38 @@ import { IUser, IUserCreateInput, IUserResponse } from '../types/user.types';
 import { logger } from '../utils/logger.util';
 
 export class UserService {
+  // Helper method to map snake_case database columns to camelCase TypeScript
+  private static mapToUser(data: any): IUser {
+    return {
+      id: data.id,
+      firebaseUid: data.firebase_uid,
+      phone: data.phone,
+      registrationType: data.registration_type,
+      district: data.district,
+      village: data.village,
+      fullName: data.full_name,
+      address: data.address,
+      email: data.email,
+      aadhaarUrl: data.aadhaar_url,
+      panUrl: data.pan_url,
+      photoUrl: data.photo_url,
+      isVerified: data.is_verified,
+      verifiedBy: data.verified_by,
+      verifiedAt: data.verified_at ? new Date(data.verified_at) : undefined,
+      agreementAccepted: data.agreement_accepted,
+      agreementAcceptedAt: data.agreement_accepted_at
+        ? new Date(data.agreement_accepted_at)
+        : undefined,
+      encryptedRecoveryKey: data.encrypted_recovery_key,
+      recoveryKeySalt: data.recovery_key_salt,
+      isActive: data.is_active,
+      lastLoginAt: data.last_login_at ? new Date(data.last_login_at) : undefined,
+      createdAt: new Date(data.created_at),
+      updatedAt: new Date(data.updated_at),
+      deletedAt: data.deleted_at ? new Date(data.deleted_at) : undefined,
+    };
+  }
+
   static async findByPhone(phone: string): Promise<IUser | null> {
     try {
       const { data, error } = await supabase
@@ -17,7 +49,7 @@ export class UserService {
         throw error;
       }
 
-      return data as IUser | null;
+      return data ? this.mapToUser(data) : null;
     } catch (error) {
       logger.error('Error finding user by phone', { phone, error });
       throw error;
@@ -37,7 +69,7 @@ export class UserService {
         throw error;
       }
 
-      return data as IUser | null;
+      return data ? this.mapToUser(data) : null;
     } catch (error) {
       logger.error('Error finding user by ID', { id, error });
       throw error;
@@ -71,7 +103,7 @@ export class UserService {
       if (error) throw error;
 
       logger.info('User created successfully', { userId: data.id });
-      return data as IUser;
+      return this.mapToUser(data);
     } catch (error) {
       logger.error('Error creating user', { userData, error });
       throw error;
