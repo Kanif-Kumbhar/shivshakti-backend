@@ -8,6 +8,7 @@ export interface IUser {
   firebaseUid: string;
   phone: string;
   registrationType: RegistrationType;
+  pinHash?: string;
   district?: string;
   village?: string;
   fullName: string;
@@ -23,6 +24,8 @@ export interface IUser {
   agreementAcceptedAt?: Date;
   encryptedRecoveryKey?: string;
   recoveryKeySalt?: string;
+  leaderPhone?: string;
+  leaderUserId?: string;
   isActive: boolean;
   lastLoginAt?: Date;
   createdAt: Date;
@@ -34,6 +37,7 @@ export interface IUserCreateInput {
   firebaseUid: string;
   phone: string;
   registrationType: RegistrationType;
+  pinHash?: string;
   district?: string;
   village?: string;
   fullName: string;
@@ -43,6 +47,10 @@ export interface IUserCreateInput {
   panUrl?: string;
   photoUrl?: string;
   agreementAccepted?: boolean;
+  encryptedRecoveryKey?: string;
+  recoveryKeySalt?: string;
+  leaderPhone?: string;
+  leaderUserId?: string;
 }
 
 export interface IUserResponse {
@@ -54,4 +62,30 @@ export interface IUserResponse {
   district?: string;
   village?: string;
   email?: string;
+}
+
+export interface IUserUpdateInput {
+  fullName?: string;
+  address?: string;
+  district?: string;
+  village?: string;
+  email?: string;
+  photoUrl?: string;
+}
+
+export interface IUserLoginInput {
+  phone: string;
+  pinHash: string;
+}
+
+export interface IAuthTokenPayload {
+  userId: string;
+  phone: string;
+  registrationType: RegistrationType;
+}
+
+export interface ITokenResponse {
+  accessToken: string;
+  refreshToken: string;
+  expiresIn: number;
 }

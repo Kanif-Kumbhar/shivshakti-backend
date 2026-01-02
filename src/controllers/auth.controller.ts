@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
 import admin from '../config/firebase.config';
 import { supabase } from '../config/supabase.config';
+import { JWTUtil } from '../utils/jwt.util';
+import { RegistrationType } from '../types/user.types';
 
 export class AuthController {
   // Helper: Handle errors
@@ -153,7 +155,7 @@ export class AuthController {
     }
   }
 
-  // 🆕 Complete Registration (Save everything to DB)
+  // 🆕 Complete Registration (Save everything to DB) - WITH JWT TOKENS
   static async completeRegistration(req: Request, res: Response) {
     try {
       const {
@@ -171,7 +173,6 @@ export class AuthController {
       console.log('💾 ========================================');
       console.log('Phone:', phone);
       console.log('Firebase UID:', firebase_uid);
-      console.log('User Data:', user_data);
       console.log('Registration Type:', user_data?.registration_type);
 
       // Extract data from user_data object
@@ -189,6 +190,23 @@ export class AuthController {
       // Validate required fields
       if (!registration_type || !full_name || !phone) {
         throw new Error('Missing required fields: registration_type, full_name, or phone');
+      }
+
+      // Check if user already exists
+      const { data: existingUser } = await supabase
+        .from('users')
+        .select('id')
+        .eq('phone', phone)
+        .eq('registration_type', registration_type)
+        .is('deleted_at', null)
+        .single();
+
+      if (existingUser) {
+        console.log('❌ User already exists');
+        return res.status(409).json({
+          success: false,
+          error: 'User already registered with this phone number',
+        });
       }
 
       console.log('➕ Creating new user...');
@@ -226,18 +244,105 @@ export class AuthController {
 
       console.log('✅ User created successfully:', newUser.id);
 
-      res.json({
+      // 🔑 Generate JWT tokens
+      const accessToken = JWTUtil.generateAccessToken(newUser.id, newUser.phone);
+      const refreshToken = JWTUtil.generateRefreshToken(newUser.id);
+
+      console.log('🔑 JWT tokens generated');
+
+      // Save refresh token to database
+      await supabase.from('users').update({ refresh_token: refreshToken }).eq('id', newUser.id);
+
+      // ✅ Return user data WITH tokens
+      res.status(201).json({
         success: true,
         message: 'Registration completed successfully',
+        userId: newUser.id,
+        phone: newUser.phone,
         data: {
           user_id: newUser.id,
           firebase_uid: newUser.firebase_uid,
           phone: newUser.phone,
+          full_name: newUser.full_name,
           registration_type: newUser.registration_type,
+          // ⚠️ CRITICAL: Include tokens
+          access_token: accessToken,
+          refresh_token: refreshToken,
         },
       });
     } catch (error: any) {
       console.error('❌ Registration error:', error);
+      AuthController.handleError(error, res);
+    }
+  }
+
+  // 🆕 NEW: Login with PIN
+  static async loginWithPin(req: Request, res: Response) {
+    try {
+      const { phone, pin_hash } = req.body;
+
+      console.log('🔐 Login attempt for:', phone);
+
+      // Find user by phone
+      const { data: user, error } = await supabase
+        .from('users')
+        .select('*')
+        .eq('phone', phone)
+        .is('deleted_at', null)
+        .single();
+
+      if (error || !user) {
+        console.log('❌ User not found:', phone);
+        return res.status(404).json({
+          success: false,
+          error: 'User not found. Please register first.',
+        });
+      }
+
+      // Verify PIN hash
+      if (user.pin_hash !== pin_hash) {
+        console.log('❌ Invalid PIN for:', phone);
+        return res.status(401).json({
+          success: false,
+          error: 'Invalid PIN',
+        });
+      }
+
+      console.log('✅ PIN verified for:', phone);
+
+      // Generate JWT tokens
+      const accessToken = JWTUtil.generateAccessToken(user.id, user.phone);
+      const refreshToken = JWTUtil.generateRefreshToken(user.id);
+
+      console.log('🔑 Login tokens generated');
+
+      // Update last login and save refresh token
+      await supabase
+        .from('users')
+        .update({
+          last_login_at: new Date().toISOString(),
+          refresh_token: refreshToken,
+        })
+        .eq('id', user.id);
+
+      // Return user data with tokens
+      res.status(200).json({
+        success: true,
+        message: 'Login successful',
+        data: {
+          user_id: user.id,
+          phone: user.phone,
+          full_name: user.full_name,
+          registration_type: user.registration_type,
+          firebase_uid: user.firebase_uid,
+          photo_url: user.photo_url,
+          // ⚠️ CRITICAL: Include tokens
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        },
+      });
+    } catch (error: any) {
+      console.error('❌ Login error:', error);
       AuthController.handleError(error, res);
     }
   }
@@ -265,10 +370,17 @@ export class AuthController {
       if (existingUser) {
         console.log('✅ Existing user found');
 
+        // Generate tokens for existing user
+        const accessToken = JWTUtil.generateAccessToken(existingUser.id, existingUser.phone);
+        const refreshToken = JWTUtil.generateRefreshToken(existingUser.id);
+
         // Update last login
         await supabase
           .from('users')
-          .update({ last_login_at: new Date().toISOString() })
+          .update({
+            last_login_at: new Date().toISOString(),
+            refresh_token: refreshToken,
+          })
           .eq('id', existingUser.id);
 
         return res.json({
@@ -277,6 +389,8 @@ export class AuthController {
           data: {
             user: existingUser,
             isNewUser: false,
+            access_token: accessToken,
+            refresh_token: refreshToken,
           },
         });
       }
@@ -300,7 +414,7 @@ export class AuthController {
   // Save agreement
   static async saveAgreement(req: Request, res: Response) {
     try {
-      const userId = (req as any).user.id;
+      const userId = (req as any).user.userId;
 
       console.log('📝 Saving agreement for user:', userId);
 
@@ -326,7 +440,7 @@ export class AuthController {
   // Save recovery key
   static async saveRecoveryKey(req: Request, res: Response) {
     try {
-      const userId = (req as any).user.id;
+      const userId = (req as any).user.userId;
       const { recoveryKey } = req.body;
 
       console.log('🔐 Saving recovery key for user:', userId);

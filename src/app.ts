@@ -78,7 +78,17 @@ app.get('/health', async (_req, res) => {
 
 // API routes
 app.use('/api/auth', authRoutes);
-app.use('/api/leader', leaderRoutes);
+app.use('/api', leaderRoutes); // Changed from /api/leader to /api (makes /api/profile available)
+
+// 404 handler for undefined routes
+app.use((req, res, next) => {
+  logger.warn('Route not found', {
+    method: req.method,
+    path: req.path,
+    ip: req.ip,
+  });
+  next();
+});
 
 // Error handling
 app.use(ErrorHandler.notFound);

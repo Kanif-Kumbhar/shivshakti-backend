@@ -48,9 +48,7 @@ router.post(
 router.post(
   '/check-leader-phone',
   authLimiter,
-  ValidatorMiddleware.validate([
-    body('phone').isString().trim(),
-  ]),
+  ValidatorMiddleware.validate([body('phone').isString().trim()]),
   AuthController.checkLeaderPhone
 );
 
@@ -58,9 +56,7 @@ router.post(
 router.post(
   '/check-sabhasadh',
   authLimiter,
-  ValidatorMiddleware.validate([
-    body('phone').isString().trim(),
-  ]),
+  ValidatorMiddleware.validate([body('phone').isString().trim()]),
   AuthController.checkSabhasadhPhone
 );
 
@@ -78,6 +74,17 @@ router.post(
     body('agreement_accepted').isBoolean(),
   ]),
   AuthController.completeRegistration
+);
+
+// 🆕 NEW: Login with PIN (for auto-login fallback)
+router.post(
+  '/login',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('phone').isString().trim().notEmpty().withMessage('Phone is required'),
+    body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
+  ]),
+  AuthController.loginWithPin
 );
 
 // Save agreement (protected)
