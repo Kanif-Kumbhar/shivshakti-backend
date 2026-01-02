@@ -22,7 +22,7 @@ router.post(
   AuthController.sendOTP
 );
 
-// Verify OTP
+// Verify OTP (existing - kept for backward compatibility)
 router.post(
   '/verify-otp',
   authLimiter,
@@ -31,6 +31,53 @@ router.post(
     body('idToken').isString().notEmpty(),
   ]),
   AuthController.verifyOTP
+);
+
+// 🆕 NEW: Verify Firebase Token Only (DON'T save to DB)
+router.post(
+  '/verify-firebase-token',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('phone').isString().trim(),
+    body('id_token').isString().notEmpty(),
+  ]),
+  AuthController.verifyFirebaseTokenOnly
+);
+
+// 🆕 NEW: Check if Leader phone already exists
+router.post(
+  '/check-leader-phone',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('phone').isString().trim(),
+  ]),
+  AuthController.checkLeaderPhone
+);
+
+// 🆕 NEW: Check if Sabhasadh exists in other app
+router.post(
+  '/check-sabhasadh',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('phone').isString().trim(),
+  ]),
+  AuthController.checkSabhasadhPhone
+);
+
+// 🆕 NEW: Complete Registration (Save all data to DB on agreement)
+router.post(
+  '/complete-registration',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('phone').isString().trim(),
+    body('firebase_uid').isString().notEmpty(),
+    body('user_data').isObject(),
+    body('pin_hash').isString().notEmpty(),
+    body('encrypted_recovery_key').isString().notEmpty(),
+    body('recovery_key_salt').isString().notEmpty(),
+    body('agreement_accepted').isBoolean(),
+  ]),
+  AuthController.completeRegistration
 );
 
 // Save agreement (protected)
