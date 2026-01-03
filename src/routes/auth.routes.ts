@@ -1,3 +1,5 @@
+// backend/src/routes/auth.routes.ts
+
 import { Router } from 'express';
 import { body } from 'express-validator';
 import { AuthController } from '../controllers/auth.controller';
@@ -42,6 +44,20 @@ router.post(
     body('id_token').isString().notEmpty(),
   ]),
   AuthController.verifyFirebaseTokenOnly
+);
+
+// ✅ NEW: Check if user phone exists and is verified (NO AUTH REQUIRED)
+router.post(
+  '/check-phone',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('phone')
+      .isString()
+      .trim()
+      .custom((value) => Validators.isValidPhone(value))
+      .withMessage('Invalid phone number format'),
+  ]),
+  AuthController.checkUserPhone
 );
 
 // 🆕 NEW: Check if Leader phone already exists
@@ -107,6 +123,16 @@ router.post(
     body('idToken').isString().notEmpty(),
   ]),
   AuthController.recoverPasskey
+);
+
+router.post(
+  '/verify-session',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('user_id').isString().notEmpty(),
+    body('refresh_token').isString().notEmpty(),
+  ]),
+  AuthController.verifySession
 );
 
 export default router;

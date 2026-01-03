@@ -463,6 +463,149 @@ export class AuthController {
     }
   }
 
+  static async verifySession(req: Request, res: Response) {
+    try {
+      const { user_id, refresh_token } = req.body;
+
+      console.log('🔍 Verifying session for user:', user_id);
+
+      // Get user and check refresh token
+      const { data: user, error } = await supabase
+        .from('users')
+        .select('refresh_token, refresh_token_expires_at, is_active, deleted_at')
+        .eq('id', user_id)
+        .is('deleted_at', null)
+        .single();
+
+      if (error || !user) {
+        console.log('❌ User not found');
+        return res.json({
+          success: false,
+          message: 'Session invalid',
+        });
+      }
+
+      // Check if user is active
+      if (!user.is_active) {
+        console.log('❌ User inactive');
+        return res.json({
+          success: false,
+          message: 'Account inactive',
+        });
+      }
+
+      // Check if refresh token matches
+      if (user.refresh_token !== refresh_token) {
+        console.log('❌ Token mismatch');
+        return res.json({
+          success: false,
+          message: 'Invalid token',
+        });
+      }
+
+      // Check if token expired
+      const expiresAt = new Date(user.refresh_token_expires_at);
+      if (new Date() > expiresAt) {
+        console.log('❌ Token expired');
+        return res.json({
+          success: false,
+          message: 'Session expired',
+        });
+      }
+
+      console.log('✅ Session valid');
+
+      res.json({
+        success: true,
+        message: 'Session valid',
+      });
+    } catch (error: any) {
+      console.error('❌ Session verification error:', error);
+      AuthController.handleError(error, res);
+    }
+  }
+
+  static async checkUserPhone(req: Request, res: Response): Promise<void> {
+    try {
+      const { phone } = req.body;
+
+      console.log(`🔍 Checking phone: ${phone}`);
+
+      // Check if user exists using Supabase
+      const { data: user, error } = await supabase
+        .from('users')
+        .select('id, is_verified, is_active, created_at, registration_type')
+        .eq('phone', phone)
+        .is('deleted_at', null)
+        .single();
+
+      // Handle not found case (PGRST116 is Supabase's "no rows" error)
+      if (error && error.code === 'PGRST116') {
+        console.log(`❌ Phone not found: ${phone}`);
+        res.json({
+          success: true,
+          exists: false,
+          isVerified: false,
+          message: 'Phone number not registered',
+        });
+        return;
+      }
+
+      // Handle other errors
+      if (error) {
+        console.error(`❌ Database error:`, error);
+        res.status(500).json({
+          success: false,
+          message: 'Database error',
+          error: process.env.NODE_ENV === 'development' ? error : undefined,
+        });
+        return;
+      }
+
+      // User exists but not verified
+      if (!user.is_verified) {
+        console.log(`⚠️ Phone not verified: ${phone}`);
+        res.json({
+          success: true,
+          exists: true,
+          isVerified: false,
+          message: 'Phone number not verified. Please complete registration first.',
+        });
+        return;
+      }
+
+      // User exists but inactive
+      if (!user.is_active) {
+        console.log(`⚠️ User inactive: ${phone}`);
+        res.json({
+          success: true,
+          exists: true,
+          isVerified: true,
+          isActive: false,
+          message: 'Account is inactive. Please contact support.',
+        });
+        return;
+      }
+
+      // All checks passed
+      console.log(`✅ Phone verified and active: ${phone}`);
+      res.json({
+        success: true,
+        exists: true,
+        isVerified: true,
+        isActive: true,
+        message: 'Phone number is valid',
+      });
+    } catch (error: any) {
+      console.error('❌ Error checking phone:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Internal server error',
+        error: process.env.NODE_ENV === 'development' ? error.message : undefined,
+      });
+    }
+  }
+
   // Recover passkey
   static async recoverPasskey(req: Request, res: Response) {
     try {
