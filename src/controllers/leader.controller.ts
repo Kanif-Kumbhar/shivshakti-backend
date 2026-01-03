@@ -11,6 +11,47 @@ interface AuthRequest extends Request {
 }
 
 export class LeaderController {
+  // ✅ Helper function to extract storage path from full URL
+  private static extractStoragePath(url: string | null): string | null {
+    if (!url) return null;
+    
+    try {
+      // Extract path after 'user-documents/'
+      // Example: https://xxx.supabase.co/storage/v1/object/public/user-documents/abc123/photo.jpg
+      // Returns: abc123/photo.jpg
+      const match = url.match(/user-documents\/(.+)$/);
+      return match ? match[1] : null;
+    } catch (error) {
+      console.error('Error extracting storage path:', error);
+      return null;
+    }
+  }
+
+  // ✅ Helper function to generate signed URL
+  private static async getSignedUrl(
+    path: string | null,
+    expiresIn: number = 3600 // 1 hour default
+  ): Promise<string | null> {
+    if (!path) return null;
+
+    try {
+      const { data, error } = await supabase.storage
+        .from('user-documents')
+        .createSignedUrl(path, expiresIn);
+
+      if (error) {
+        console.error(`❌ Failed to create signed URL for ${path}:`, error);
+        return null;
+      }
+
+      console.log(`✅ Signed URL created for: ${path}`);
+      return data.signedUrl;
+    } catch (error) {
+      console.error('❌ Error creating signed URL:', error);
+      return null;
+    }
+  }
+
   static async getProfile(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -37,7 +78,31 @@ export class LeaderController {
 
       console.log('✅ Profile fetched successfully');
 
-      // Return snake_case for Flutter
+      // ✅ Extract storage paths from full URLs
+      const photoPath = LeaderController.extractStoragePath(user.photo_url);
+      const aadhaarPath = LeaderController.extractStoragePath(user.aadhaar_url);
+      const panPath = LeaderController.extractStoragePath(user.pan_url);
+
+      console.log('📂 Extracted paths:', {
+        photo: photoPath,
+        aadhaar: aadhaarPath,
+        pan: panPath,
+      });
+
+      // ✅ Generate signed URLs (expires in 1 hour)
+      const [photoSignedUrl, aadhaarSignedUrl, panSignedUrl] = await Promise.all([
+        LeaderController.getSignedUrl(photoPath, 3600),
+        LeaderController.getSignedUrl(aadhaarPath, 3600),
+        LeaderController.getSignedUrl(panPath, 3600),
+      ]);
+
+      console.log('🔐 Signed URLs generated:', {
+        photo: !!photoSignedUrl,
+        aadhaar: !!aadhaarSignedUrl,
+        pan: !!panSignedUrl,
+      });
+
+      // Return snake_case for Flutter with signed URLs
       const profileData = {
         user_id: user.id,
         phone: user.phone,
@@ -48,9 +113,10 @@ export class LeaderController {
         district: user.district || null,
         village: user.village || null,
         email: user.email || null,
-        photo_url: user.photo_url || null,
-        aadhaar_url: user.aadhaar_url || null,
-        pan_url: user.pan_url || null,
+        // ✅ Return signed URLs instead of original URLs
+        photo_url: photoSignedUrl,
+        aadhaar_url: aadhaarSignedUrl,
+        pan_url: panSignedUrl,
         is_verified: user.is_verified || false,
         verification_status: user.verification_status || 'pending',
         agreement_accepted: user.agreement_accepted || false,
@@ -112,6 +178,10 @@ export class LeaderController {
 
       console.log('✅ Profile updated successfully');
 
+      // ✅ Generate signed URL for photo in response
+      const photoPath = LeaderController.extractStoragePath(updatedUser.photo_url);
+      const photoSignedUrl = await LeaderController.getSignedUrl(photoPath, 3600);
+
       const profileData = {
         user_id: updatedUser.id,
         phone: updatedUser.phone,
@@ -121,7 +191,7 @@ export class LeaderController {
         district: updatedUser.district,
         village: updatedUser.village,
         email: updatedUser.email,
-        photo_url: updatedUser.photo_url,
+        photo_url: photoSignedUrl, // ✅ Return signed URL
       };
 
       ApiResponse.success(res, profileData, 'Profile updated successfully');
@@ -166,9 +236,13 @@ export class LeaderController {
 
       console.log('✅ Profile photo updated successfully');
 
+      // ✅ Generate signed URL for the new photo
+      const photoPath = LeaderController.extractStoragePath(updatedUser.photo_url);
+      const photoSignedUrl = await LeaderController.getSignedUrl(photoPath, 3600);
+
       const profileData = {
         user_id: updatedUser.id,
-        photo_url: updatedUser.photo_url,
+        photo_url: photoSignedUrl, // ✅ Return signed URL
       };
 
       ApiResponse.success(res, profileData, 'Profile photo updated successfully');
