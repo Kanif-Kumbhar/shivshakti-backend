@@ -1,4 +1,4 @@
-import express, { Application } from 'express';
+import express, { Application, Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -61,6 +61,16 @@ if (CONFIG.NODE_ENV === 'development') {
   app.use(morgan('combined'));
 }
 
+// Request logging middleware
+app.use((req: Request, res: Response, next: NextFunction) => {
+  logger.info('Incoming request', {
+    method: req.method,
+    path: req.path,
+    ip: req.ip,
+  });
+  next();
+});
+
 // Rate limiting
 app.use('/api/', apiLimiter);
 
@@ -76,22 +86,67 @@ app.get('/health', async (_req, res) => {
   });
 });
 
-// API routes
 app.use('/api/auth', authRoutes);
-app.use('/api', leaderRoutes); // Changed from /api/leader to /api (makes /api/profile available)
+app.use('/api/leader', leaderRoutes);
 
-// 404 handler for undefined routes
-app.use((req, res, next) => {
+if (CONFIG.NODE_ENV === 'development') {
+  console.log('\n📍 Registered API Routes:');
+  console.log('='.repeat(50));
+
+  // Helper function to extract routes
+  const printRoutes = (path: string, stack: any[]) => {
+    stack.forEach((middleware) => {
+      if (middleware.route) {
+        // Route registered directly
+        const methods = Object.keys(middleware.route.methods)
+          .map((m) => m.toUpperCase())
+          .join(', ');
+        console.log(`  ${methods.padEnd(7)} ${path}${middleware.route.path}`);
+      } else if (middleware.name === 'router' && middleware.handle.stack) {
+        // Router middleware - recursively print
+        const routePath = middleware.regexp
+          .toString()
+          .replace('/^', '')
+          .replace('\\/?(?=\\/|$)/i', '')
+          .replace(/\\\//g, '/')
+          .replace(/\?/g, '')
+          .replace(/\^/g, '')
+          .replace(/\$/g, '')
+          .replace(/\\/g, '');
+
+        printRoutes(routePath, middleware.handle.stack);
+      }
+    });
+  };
+
+  // Print auth routes
+  console.log('\n🔐 Auth Routes (/api/auth):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/auth', authRoutes.stack);
+
+  // Print leader routes
+  console.log('\n👥 Leader Routes (/api/leader):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/leader', leaderRoutes.stack);
+
+  console.log('\n' + '='.repeat(50) + '\n');
+}
+
+app.use((req: Request, res: Response, next: NextFunction) => {
   logger.warn('Route not found', {
     method: req.method,
     path: req.path,
     ip: req.ip,
   });
-  next();
+
+  res.status(404).json({
+    success: false,
+    message: 'Resource not found',
+    path: req.path,
+    method: req.method,
+  });
 });
 
-// Error handling
-app.use(ErrorHandler.notFound);
 app.use(ErrorHandler.handle);
 
 export default app;

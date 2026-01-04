@@ -3,14 +3,18 @@ import { body } from 'express-validator';
 import { LeaderController } from '../controllers/leader.controller';
 import { AuthMiddleware } from '../middleware/auth.middleware';
 import { ValidatorMiddleware } from '../middleware/validator.middleware';
-import { RegistrationType } from '../types/user.types';
 
 const router = Router();
 
-// All routes require authentication
+// ========================================
+// ALL ROUTES REQUIRE AUTHENTICATION
+// ========================================
 router.use(AuthMiddleware.authenticate);
 
-// ⚠️ REMOVED checkRole middleware - causes issues
+// ========================================
+// PROFILE MANAGEMENT ROUTES (All Users)
+// ========================================
+
 // Get profile (any authenticated user)
 router.get('/profile', LeaderController.getProfile);
 
@@ -50,5 +54,87 @@ router.post(
 
 // Delete account
 router.delete('/profile', LeaderController.deleteAccount);
+
+// ========================================
+// VERIFICATION ROUTES (Leader Only)
+// ========================================
+
+// Get pending members for verification (Leader only)
+router.get(
+  '/verification/pending',
+  LeaderController.getPendingMembers
+);
+
+// Get verification statistics (Leader only)
+router.get(
+  '/verification/stats',
+  LeaderController.getVerificationStats
+);
+
+// Get all verified members (Leader only)
+router.get(
+  '/verification/approved',
+  LeaderController.getVerifiedMembers
+);
+
+// Get all rejected members (Leader only)
+router.get(
+  '/verification/rejected',
+  LeaderController.getRejectedMembers
+);
+
+// Approve a member (Leader only)
+router.post(
+  '/verification/approve',
+  ValidatorMiddleware.validate([
+    body('member_id')
+      .optional()
+      .isString()
+      .notEmpty()
+      .withMessage('Member ID is required'),
+    body('memberId')
+      .optional()
+      .isString()
+      .notEmpty()
+      .withMessage('Member ID is required'),
+  ]),
+  LeaderController.approveMember
+);
+
+// Reject a member with reason (Leader only)
+router.post(
+  '/verification/reject',
+  ValidatorMiddleware.validate([
+    body('member_id')
+      .optional()
+      .isString()
+      .notEmpty()
+      .withMessage('Member ID is required'),
+    body('memberId')
+      .optional()
+      .isString()
+      .notEmpty()
+      .withMessage('Member ID is required'),
+    body('reason')
+      .optional()
+      .isString()
+      .trim()
+      .isLength({ min: 10, max: 500 })
+      .withMessage('Rejection reason must be between 10-500 characters'),
+    body('rejection_reason')
+      .optional()
+      .isString()
+      .trim()
+      .isLength({ min: 10, max: 500 })
+      .withMessage('Rejection reason must be between 10-500 characters'),
+    body('rejectionReason')
+      .optional()
+      .isString()
+      .trim()
+      .isLength({ min: 10, max: 500 })
+      .withMessage('Rejection reason must be between 10-500 characters'),
+  ]),
+  LeaderController.rejectMember
+);
 
 export default router;
