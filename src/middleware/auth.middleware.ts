@@ -39,7 +39,7 @@ export class AuthMiddleware {
   }
 
   static checkRole(...allowedRoles: RegistrationType[]) {
-    return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
         const authReq = req as AuthRequest;
 
