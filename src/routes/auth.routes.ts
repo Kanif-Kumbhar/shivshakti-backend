@@ -125,6 +125,21 @@ router.post(
   AuthController.recoverPasskey
 );
 
+// Verify recovery passkey with phone
+router.post(
+  '/verify-recovery-passkey',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('phone')
+      .isString()
+      .trim()
+      .custom((value) => Validators.isValidPhone(value))
+      .withMessage('Invalid phone number format'),
+    body('recovery_passkey').isString().trim().isLength({ min: 24, max: 24 }).withMessage('Recovery passkey must be 24 characters'),
+  ]),
+  AuthController.verifyRecoveryPasskey
+);
+
 router.post(
   '/verify-session',
   authLimiter,

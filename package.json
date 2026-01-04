@@ -13,7 +13,7 @@
     "start": "node dist/server.js"
   },
   "keywords": [],
-  "author": "",
+  "author": "Kanif Kumbhar",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {

@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import admin from '../config/firebase.config';
 import { supabase } from '../config/supabase.config';
 import { JWTUtil } from '../utils/jwt.util';
-import { RegistrationType } from '../types/user.types';
+import * as crypto from 'crypto';
 
 export class AuthController {
   // Helper: Handle errors
@@ -24,8 +24,6 @@ export class AuthController {
     try {
       const { phone } = req.body;
 
-      console.log('📨 OTP request for:', phone);
-
       res.json({
         success: true,
         message: 'OTP will be sent via Firebase',
@@ -39,8 +37,6 @@ export class AuthController {
   static async verifyFirebaseTokenOnly(req: Request, res: Response) {
     try {
       const { phone, id_token } = req.body;
-
-      console.log('🔐 Verifying Firebase token for:', phone);
 
       // Verify Firebase ID token
       const decodedToken = await admin.auth().verifyIdToken(id_token);
@@ -66,8 +62,6 @@ export class AuthController {
     try {
       const { phone } = req.body;
 
-      console.log('📞 Checking Leader phone:', phone);
-
       // Check if phone exists in users table with registration_type = 'leader'
       const { data: existingUser, error } = await supabase
         .from('users')
@@ -82,8 +76,6 @@ export class AuthController {
       }
 
       const exists = !!existingUser;
-
-      console.log(exists ? '❌ Leader phone exists' : '✅ Leader phone available');
 
       res.json({
         success: true,
@@ -104,8 +96,6 @@ export class AuthController {
   static async checkSabhasadhPhone(req: Request, res: Response) {
     try {
       const { phone } = req.body;
-
-      console.log('📞 Checking Sabhasadh phone:', phone);
 
       // Check if already registered in THIS app
       const { data: existingUser, error: checkError } = await supabase
@@ -168,13 +158,6 @@ export class AuthController {
         agreement_accepted,
       } = req.body;
 
-      console.log('💾 ========================================');
-      console.log('💾 SAVING COMPLETE REGISTRATION TO DATABASE');
-      console.log('💾 ========================================');
-      console.log('Phone:', phone);
-      console.log('Firebase UID:', firebase_uid);
-      console.log('Registration Type:', user_data?.registration_type);
-
       // Extract data from user_data object
       const {
         registration_type,
@@ -209,8 +192,6 @@ export class AuthController {
         });
       }
 
-      console.log('➕ Creating new user...');
-
       // Insert into database
       const { data: newUser, error: insertError } = await supabase
         .from('users')
@@ -242,13 +223,9 @@ export class AuthController {
         throw new Error(`Registration failed: ${insertError.message}`);
       }
 
-      console.log('✅ User created successfully:', newUser.id);
-
       // 🔑 Generate JWT tokens
       const accessToken = JWTUtil.generateAccessToken(newUser.id, newUser.phone);
       const refreshToken = JWTUtil.generateRefreshToken(newUser.id);
-
-      console.log('🔑 JWT tokens generated');
 
       // Save refresh token to database
       await supabase.from('users').update({ refresh_token: refreshToken }).eq('id', newUser.id);
@@ -281,8 +258,6 @@ export class AuthController {
     try {
       const { phone, pin_hash } = req.body;
 
-      console.log('🔐 Login attempt for:', phone);
-
       // Find user by phone
       const { data: user, error } = await supabase
         .from('users')
@@ -308,13 +283,9 @@ export class AuthController {
         });
       }
 
-      console.log('✅ PIN verified for:', phone);
-
       // Generate JWT tokens
       const accessToken = JWTUtil.generateAccessToken(user.id, user.phone);
       const refreshToken = JWTUtil.generateRefreshToken(user.id);
-
-      console.log('🔑 Login tokens generated');
 
       // Update last login and save refresh token
       await supabase
@@ -352,12 +323,8 @@ export class AuthController {
     try {
       const { phone, idToken } = req.body;
 
-      console.log('🔐 Verifying OTP for:', phone);
-
       const decodedToken = await admin.auth().verifyIdToken(idToken);
       const firebaseUid = decodedToken.uid;
-
-      console.log('✅ Firebase UID:', firebaseUid);
 
       // Check if user exists
       const { data: existingUser } = await supabase
@@ -395,8 +362,6 @@ export class AuthController {
         });
       }
 
-      console.log('➕ New user - registration needed');
-
       res.json({
         success: true,
         message: 'OTP verified - proceed with registration',
@@ -415,8 +380,6 @@ export class AuthController {
   static async saveAgreement(req: Request, res: Response) {
     try {
       const userId = (req as any).user.userId;
-
-      console.log('📝 Saving agreement for user:', userId);
 
       const { error } = await supabase
         .from('users')
@@ -443,8 +406,6 @@ export class AuthController {
       const userId = (req as any).user.userId;
       const { recoveryKey } = req.body;
 
-      console.log('🔐 Saving recovery key for user:', userId);
-
       const { error } = await supabase
         .from('users')
         .update({
@@ -466,8 +427,6 @@ export class AuthController {
   static async verifySession(req: Request, res: Response) {
     try {
       const { user_id, refresh_token } = req.body;
-
-      console.log('🔍 Verifying session for user:', user_id);
 
       // Get user and check refresh token
       const { data: user, error } = await supabase
@@ -513,8 +472,6 @@ export class AuthController {
         });
       }
 
-      console.log('✅ Session valid');
-
       res.json({
         success: true,
         message: 'Session valid',
@@ -528,8 +485,6 @@ export class AuthController {
   static async checkUserPhone(req: Request, res: Response): Promise<void> {
     try {
       const { phone } = req.body;
-
-      console.log(`🔍 Checking phone: ${phone}`);
 
       // Check if user exists using Supabase
       const { data: user, error } = await supabase
@@ -611,8 +566,6 @@ export class AuthController {
     try {
       const { phone, idToken } = req.body;
 
-      console.log('🔓 Recovering passkey for:', phone);
-
       // Verify Firebase token
       const decodedToken = await admin.auth().verifyIdToken(idToken);
       const firebaseUid = decodedToken.uid;
@@ -637,6 +590,110 @@ export class AuthController {
         },
       });
     } catch (error) {
+      AuthController.handleError(error, res);
+    }
+  }
+
+  // Verify recovery passkey with phone number
+  static async verifyRecoveryPasskey(req: Request, res: Response) {
+    try {
+      const { phone, recovery_passkey } = req.body;
+
+      // Get user by phone
+      const { data: user, error } = await supabase
+        .from('users')
+        .select(
+          'id, phone, encrypted_recovery_key, recovery_key_salt, pin_hash, firebase_uid, full_name, registration_type, photo_url, is_active, deleted_at'
+        )
+        .eq('phone', phone)
+        .is('deleted_at', null)
+        .single();
+
+      if (error || !user) {
+        console.log('❌ User not found for phone:', phone);
+        return res.status(404).json({
+          success: false,
+          error: 'User not found with this phone number',
+        });
+      }
+
+      // Check if user is active
+      if (!user.is_active) {
+        console.log('❌ User account is inactive');
+        return res.status(403).json({
+          success: false,
+          error: 'Account is inactive. Please contact support.',
+        });
+      }
+
+      // Check if recovery key exists
+      if (!user.encrypted_recovery_key || !user.recovery_key_salt) {
+        console.log('❌ No recovery key set for this user');
+        return res.status(404).json({
+          success: false,
+          error: 'No recovery key found for this account',
+        });
+      }
+
+      try {
+        // ✅ CORRECT: Treat salt as UTF8 STRING (not raw bytes)
+        // This matches Flutter's: utf8.encode(salt)
+        const saltString = user.recovery_key_salt; // Keep as string
+
+        // Create HMAC with UTF8 encoded salt string as key
+        const hmac = crypto.createHmac('sha256', saltString);
+        hmac.update(recovery_passkey, 'utf8');
+        const encryptedInput = hmac.digest('base64');
+
+        // Compare the encrypted values
+        const isValid = user.encrypted_recovery_key === encryptedInput;
+
+        if (!isValid) {
+          console.log('❌ Invalid recovery passkey');
+          return res.status(401).json({
+            success: false,
+            error: 'Invalid recovery passkey',
+          });
+        }
+
+        // Generate JWT tokens
+        const accessToken = JWTUtil.generateAccessToken(user.id, phone);
+        const refreshToken = JWTUtil.generateRefreshToken(user.id);
+
+        // Update last login and save refresh token
+        await supabase
+          .from('users')
+          .update({
+            last_login_at: new Date().toISOString(),
+            refresh_token: refreshToken,
+          })
+          .eq('id', user.id);
+
+        // Return success with tokens
+        res.json({
+          success: true,
+          message: 'Recovery passkey verified successfully',
+          data: {
+            user_id: user.id,
+            phone: user.phone,
+            full_name: user.full_name,
+            registration_type: user.registration_type,
+            firebase_uid: user.firebase_uid,
+            photo_url: user.photo_url,
+            pin_hash: user.pin_hash,
+            access_token: accessToken,
+            refresh_token: refreshToken,
+          },
+        });
+      } catch (encryptError) {
+        console.error('❌ Encryption error:', encryptError);
+        return res.status(500).json({
+          success: false,
+          error: 'Failed to verify passkey',
+        });
+      }
+    } catch (error: any) {
+      console.error('❌ Recovery passkey verification error:', error);
       AuthController.handleError(error, res);
     }
   }
