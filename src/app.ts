@@ -8,7 +8,7 @@ import { apiLimiter } from './middleware/rateLimiter.middleware';
 import { ErrorHandler } from './middleware/errorHandler.middleware';
 import { DatabaseConfig } from './config/database.config';
 import authRoutes from './routes/auth.routes';
-import leaderRoutes from './routes/leader.routes';
+import leaderRoutes from './routes/user.routes';
 import vibhagRoutes from './routes/vibhag.routes'; // ✅ NEW
 import { logger } from './utils/logger.util';
 

@@ -10,13 +10,12 @@ interface AuthRequest extends Request {
   };
 }
 
-export class LeaderController {
+export class UserController {
   // ✅ Helper function to extract storage path from full URL
   private static extractStoragePath(url: string | null): string | null {
     if (!url) return null;
 
     try {
-      // Extract path after 'user-documents/'
       const match = url.match(/user-documents\/(.+)$/);
       return match ? match[1] : null;
     } catch (error) {
@@ -28,7 +27,7 @@ export class LeaderController {
   // ✅ Helper function to generate signed URL
   private static async getSignedUrl(
     path: string | null,
-    expiresIn: number = 3600 // 1 hour default
+    expiresIn: number = 3600
   ): Promise<string | null> {
     if (!path) return null;
 
@@ -51,14 +50,14 @@ export class LeaderController {
 
   // ✅ Helper function to transform user data with signed URLs
   private static async transformUserWithSignedUrls(user: any): Promise<any> {
-    const photoPath = LeaderController.extractStoragePath(user.photo_url);
-    const aadhaarPath = LeaderController.extractStoragePath(user.aadhaar_url);
-    const panPath = LeaderController.extractStoragePath(user.pan_url);
+    const photoPath = UserController.extractStoragePath(user.photo_url);
+    const aadhaarPath = UserController.extractStoragePath(user.aadhaar_url);
+    const panPath = UserController.extractStoragePath(user.pan_url);
 
     const [photoSignedUrl, aadhaarSignedUrl, panSignedUrl] = await Promise.all([
-      LeaderController.getSignedUrl(photoPath, 3600),
-      LeaderController.getSignedUrl(aadhaarPath, 3600),
-      LeaderController.getSignedUrl(panPath, 3600),
+      UserController.getSignedUrl(photoPath, 3600),
+      UserController.getSignedUrl(aadhaarPath, 3600),
+      UserController.getSignedUrl(panPath, 3600),
     ]);
 
     return {
@@ -67,32 +66,55 @@ export class LeaderController {
       phone: user.phone,
       firebase_uid: user.firebase_uid,
       full_name: user.full_name,
-      name: user.full_name, // Alias for Flutter
+      name: user.full_name,
       registration_type: user.registration_type,
-      work: user.registration_type, // Alias for Flutter
+      work: user.registration_type,
       address: user.address || null,
       district: user.district || null,
       village: user.village || null,
       email: user.email || null,
+
+      // ✅ Personal Details
+      dob: user.dob || null,
+      date_of_birth: user.dob || null,
+      gender: user.gender || null,
+
+      // ✅ Document URLs
       photo_url: photoSignedUrl,
-      photourl: photoSignedUrl, // Alias for Flutter
+      photourl: photoSignedUrl,
       aadhaar_url: aadhaarSignedUrl,
-      aadhaarurl: aadhaarSignedUrl, // Alias for Flutter
+      aadhaarurl: aadhaarSignedUrl,
       pan_url: panSignedUrl,
-      panurl: panSignedUrl, // Alias for Flutter
+      panurl: panSignedUrl,
+
+      // ✅ Verification Info
       is_verified: user.is_verified || false,
       verification_status: user.verification_status || 'pending',
       verified_by: user.verified_by,
       verified_at: user.verified_at,
       verification_notes: user.verification_notes,
+
+      // ✅ Agreement
       agreement_accepted: user.agreement_accepted || false,
       agreement_accepted_at: user.agreement_accepted_at,
+
+      // ✅ Timestamps
       created_at: user.created_at,
-      createdat: user.created_at, // Alias for Flutter
+      createdat: user.created_at,
       updated_at: user.updated_at,
       last_login_at: user.last_login_at || null,
+
+      // ✅ Vibhag Info (for members)
+      vibhag_id: user.vibhag_id || null,
+      vibhag_name: user.vibhag_name || null,
+      leader_id: user.leader_id || null,
+      leader_name: user.leader_name || null,
     };
   }
+
+  // ========================================
+  // PROFILE ENDPOINTS (ALL USER TYPES)
+  // ========================================
 
   static async getProfile(req: Request, res: Response): Promise<void> {
     try {
@@ -120,7 +142,7 @@ export class LeaderController {
 
       console.log('✅ Profile fetched successfully');
 
-      const profileData = await LeaderController.transformUserWithSignedUrls(user);
+      const profileData = await UserController.transformUserWithSignedUrls(user);
 
       ApiResponse.success(res, profileData, 'Profile fetched successfully');
     } catch (error) {
@@ -138,20 +160,29 @@ export class LeaderController {
         return;
       }
 
-      const { full_name, fullName, address, district, village, email } = req.body;
+      const {
+        full_name,
+        fullName,
+        address,
+        district,
+        village,
+        email,
+        dob,
+        date_of_birth,
+        gender,
+      } = req.body;
 
       console.log('📤 Updating profile for user:', authReq.user.userId);
 
-      // Build update object
       const updateData: any = { updated_at: new Date().toISOString() };
 
-      if (full_name || fullName) {
-        updateData.full_name = full_name || fullName;
-      }
+      if (full_name || fullName) updateData.full_name = full_name || fullName;
       if (address !== undefined) updateData.address = address;
       if (district !== undefined) updateData.district = district;
       if (village !== undefined) updateData.village = village;
       if (email !== undefined) updateData.email = email;
+      if (dob || date_of_birth) updateData.dob = dob || date_of_birth;
+      if (gender !== undefined) updateData.gender = gender;
 
       const { data: updatedUser, error } = await supabase
         .from('users')
@@ -173,7 +204,7 @@ export class LeaderController {
 
       console.log('✅ Profile updated successfully');
 
-      const profileData = await LeaderController.transformUserWithSignedUrls(updatedUser);
+      const profileData = await UserController.transformUserWithSignedUrls(updatedUser);
 
       ApiResponse.success(res, profileData, 'Profile updated successfully');
     } catch (error) {
@@ -211,15 +242,12 @@ export class LeaderController {
         .select()
         .single();
 
-      if (error) {
-        throw error;
-      }
+      if (error) throw error;
 
       console.log('✅ Profile photo updated successfully');
 
-      // Generate signed URL for the new photo
-      const photoPath = LeaderController.extractStoragePath(updatedUser.photo_url);
-      const photoSignedUrl = await LeaderController.getSignedUrl(photoPath, 3600);
+      const photoPath = UserController.extractStoragePath(updatedUser.photo_url);
+      const photoSignedUrl = await UserController.getSignedUrl(photoPath, 3600);
 
       const profileData = {
         user_id: updatedUser.id,
@@ -246,7 +274,6 @@ export class LeaderController {
 
       console.log('🔐 Changing PIN for user:', authReq.user.userId);
 
-      // Get current user
       const { data: user, error: fetchError } = await supabase
         .from('users')
         .select('pin_hash')
@@ -258,13 +285,11 @@ export class LeaderController {
         return;
       }
 
-      // Verify current PIN
       if (user.pin_hash !== current_pin) {
         ApiResponse.error(res, 'Current PIN is incorrect', 401);
         return;
       }
 
-      // Update to new PIN
       const { error: updateError } = await supabase
         .from('users')
         .update({
@@ -273,9 +298,7 @@ export class LeaderController {
         })
         .eq('id', authReq.user.userId);
 
-      if (updateError) {
-        throw updateError;
-      }
+      if (updateError) throw updateError;
 
       console.log('✅ PIN changed successfully');
 
@@ -297,7 +320,6 @@ export class LeaderController {
 
       console.log('🗑️ Soft deleting account for user:', authReq.user.userId);
 
-      // Soft delete by setting deleted_at
       const { error } = await supabase
         .from('users')
         .update({
@@ -308,9 +330,7 @@ export class LeaderController {
         })
         .eq('id', authReq.user.userId);
 
-      if (error) {
-        throw error;
-      }
+      if (error) throw error;
 
       console.log('✅ Account deleted successfully');
 
@@ -322,27 +342,26 @@ export class LeaderController {
   }
 
   // ========================================
-  // 🆕 VERIFICATION ENDPOINTS FOR LEADER
+  // VERIFICATION ENDPOINTS (LEADER ONLY)
   // ========================================
 
-  /**
-   * Get all pending members for verification (Sabhasadh, Secretary, Treasurer)
-   * Only accessible by verified Leaders
-   */
-  // ✅ Optimized Pending Members Query
   static async getPendingMembers(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
-      const leaderId = authReq.user.userId;
+      const leaderId = authReq.user?.userId;
+
+      if (!leaderId) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
 
       const page = parseInt(req.query.page as string) || 1;
       const limit = parseInt(req.query.limit as string) || 50;
       const offset = (page - 1) * limit;
 
-      // Get leader info
       const { data: leader, error: leaderError } = await supabase
         .from('users')
-        .select('district, village')
+        .select('district, village, registration_type')
         .eq('id', leaderId)
         .eq('registration_type', 'leader')
         .eq('is_active', true)
@@ -354,7 +373,6 @@ export class LeaderController {
         return;
       }
 
-      // ✅ Optimized query with specific field selection
       const {
         data: members,
         error,
@@ -363,17 +381,17 @@ export class LeaderController {
         .from('users')
         .select(
           `
-        id,
-        full_name,
-        phone,
-        registration_type,
-        district,
-        village,
-        photo_url,
-        aadhaar_url,
-        pan_url,
-        created_at
-      `,
+          id,
+          full_name,
+          phone,
+          registration_type,
+          district,
+          village,
+          photo_url,
+          aadhaar_url,
+          pan_url,
+          created_at
+        `,
           { count: 'exact' }
         )
         .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -388,7 +406,7 @@ export class LeaderController {
       if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => LeaderController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
       );
 
       ApiResponse.success(
@@ -411,10 +429,6 @@ export class LeaderController {
     }
   }
 
-  /**
-   * Approve a member (Sabhasadh, Secretary, or Treasurer)
-   * Only accessible by verified Leaders
-   */
   static async approveMember(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -435,24 +449,21 @@ export class LeaderController {
 
       console.log('✅ Approving member:', memberIdToApprove, 'by leader:', leaderId);
 
-      // Verify leader exists and is active
       const { data: leader, error: leaderError } = await supabase
         .from('users')
-        .select('registration_type, district, village, is_verified, full_name')
+        .select('registration_type, district, village, full_name')
         .eq('id', leaderId)
         .eq('registration_type', 'leader')
-        // .eq('is_verified', true)
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
         console.log('❌ Invalid leader or not authorized');
-        ApiResponse.error(res, 'Only verified Leaders can approve members', 403);
+        ApiResponse.error(res, 'Only Leaders can approve members', 403);
         return;
       }
 
-      // Get member to verify
       const { data: member, error: memberError } = await supabase
         .from('users')
         .select('*')
@@ -472,7 +483,6 @@ export class LeaderController {
 
       console.log('✅ Member found:', member.full_name, '-', member.registration_type);
 
-      // Update member verification status
       const { data: updatedMember, error: updateError } = await supabase
         .from('users')
         .update({
@@ -494,7 +504,7 @@ export class LeaderController {
 
       console.log('✅ Member approved successfully:', updatedMember.full_name);
 
-      const transformedMember = await LeaderController.transformUserWithSignedUrls(updatedMember);
+      const transformedMember = await UserController.transformUserWithSignedUrls(updatedMember);
 
       ApiResponse.success(
         res,
@@ -509,10 +519,6 @@ export class LeaderController {
     }
   }
 
-  /**
-   * Reject a member with reason
-   * Only accessible by verified Leaders
-   */
   static async rejectMember(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -545,24 +551,21 @@ export class LeaderController {
       console.log('❌ Rejecting member:', memberIdToReject, 'by leader:', leaderId);
       console.log('Reason:', rejectionReasonText);
 
-      // Verify leader
       const { data: leader, error: leaderError } = await supabase
         .from('users')
-        .select('registration_type, district, village, is_verified, full_name')
+        .select('registration_type, district, village, full_name')
         .eq('id', leaderId)
         .eq('registration_type', 'leader')
-        .eq('is_verified', true)
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
         console.log('❌ Invalid leader or not authorized');
-        ApiResponse.error(res, 'Only verified Leaders can reject members', 403);
+        ApiResponse.error(res, 'Only Leaders can reject members', 403);
         return;
       }
 
-      // Get member
       const { data: member, error: memberError } = await supabase
         .from('users')
         .select('*')
@@ -581,7 +584,6 @@ export class LeaderController {
 
       console.log('✅ Member found:', member.full_name, '-', member.registration_type);
 
-      // Update member status to rejected with reason
       const { data: updatedMember, error: updateError } = await supabase
         .from('users')
         .update({
@@ -603,7 +605,7 @@ export class LeaderController {
 
       console.log('✅ Member rejected successfully:', updatedMember.full_name);
 
-      const transformedMember = await LeaderController.transformUserWithSignedUrls(updatedMember);
+      const transformedMember = await UserController.transformUserWithSignedUrls(updatedMember);
 
       ApiResponse.success(
         res,
@@ -618,9 +620,6 @@ export class LeaderController {
     }
   }
 
-  /**
-   * Get verification statistics for leader dashboard
-   */
   static async getVerificationStats(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -634,23 +633,20 @@ export class LeaderController {
 
       console.log('📊 Fetching verification stats for leader:', leaderId);
 
-      // Verify leader
       const { data: leader, error: leaderError } = await supabase
         .from('users')
-        .select('district, village, registration_type, is_verified')
+        .select('district, village, registration_type')
         .eq('id', leaderId)
         .eq('registration_type', 'leader')
-        .eq('is_verified', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
         console.log('❌ Leader not found or not authorized');
-        ApiResponse.error(res, 'Only verified Leaders can access statistics', 403);
+        ApiResponse.error(res, 'Only Leaders can access statistics', 403);
         return;
       }
 
-      // Get counts for each status
       const { count: pending } = await supabase
         .from('users')
         .select('*', { count: 'exact', head: true })
@@ -698,13 +694,15 @@ export class LeaderController {
     }
   }
 
-  /**
-   * Get all verified members (approved by this leader)
-   */
   static async getVerifiedMembers(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
-      const leaderId = authReq.user.userId;
+      const leaderId = authReq.user?.userId;
+
+      if (!leaderId) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
 
       const page = parseInt(req.query.page as string) || 1;
       const limit = parseInt(req.query.limit as string) || 50;
@@ -724,7 +722,6 @@ export class LeaderController {
         return;
       }
 
-      // ✅ Optimized query
       const {
         data: members,
         error,
@@ -733,16 +730,16 @@ export class LeaderController {
         .from('users')
         .select(
           `
-        id,
-        full_name,
-        phone,
-        registration_type,
-        district,
-        village,
-        photo_url,
-        verified_at,
-        verified_by
-      `,
+          id,
+          full_name,
+          phone,
+          registration_type,
+          district,
+          village,
+          photo_url,
+          verified_at,
+          verified_by
+        `,
           { count: 'exact' }
         )
         .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -757,7 +754,7 @@ export class LeaderController {
       if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => LeaderController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
       );
 
       ApiResponse.success(
@@ -780,9 +777,6 @@ export class LeaderController {
     }
   }
 
-  /**
-   * Get all rejected members
-   */
   static async getRejectedMembers(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -796,22 +790,19 @@ export class LeaderController {
 
       console.log('❌ Fetching rejected members for leader:', leaderId);
 
-      // Verify leader
       const { data: leader, error: leaderError } = await supabase
         .from('users')
-        .select('district, village, registration_type, is_verified')
+        .select('district, village, registration_type')
         .eq('id', leaderId)
         .eq('registration_type', 'leader')
-        .eq('is_verified', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only verified Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
         return;
       }
 
-      // Get rejected members
       const { data: members, error } = await supabase
         .from('users')
         .select('*')
@@ -822,12 +813,10 @@ export class LeaderController {
         .is('deleted_at', null)
         .order('verified_at', { ascending: false });
 
-      if (error) {
-        throw error;
-      }
+      if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => LeaderController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
       );
 
       ApiResponse.success(
