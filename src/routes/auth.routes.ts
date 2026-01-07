@@ -35,7 +35,7 @@ router.post(
   AuthController.verifyOTP
 );
 
-// 🆕 NEW: Verify Firebase Token Only (DON'T save to DB)
+// Verify Firebase Token Only (DON'T save to DB)
 router.post(
   '/verify-firebase-token',
   authLimiter,
@@ -46,7 +46,7 @@ router.post(
   AuthController.verifyFirebaseTokenOnly
 );
 
-// ✅ NEW: Check if user phone exists and is verified (NO AUTH REQUIRED)
+// Check if user phone exists and is verified (NO AUTH REQUIRED)
 router.post(
   '/check-phone',
   authLimiter,
@@ -60,7 +60,7 @@ router.post(
   AuthController.checkUserPhone
 );
 
-// 🆕 NEW: Check if Leader phone already exists
+// Check if Leader phone already exists
 router.post(
   '/check-leader-phone',
   authLimiter,
@@ -68,7 +68,7 @@ router.post(
   AuthController.checkLeaderPhone
 );
 
-// 🆕 NEW: Check if Sabhasadh exists in other app
+// Check if Sabhasadh exists in other app
 router.post(
   '/check-sabhasadh',
   authLimiter,
@@ -76,7 +76,7 @@ router.post(
   AuthController.checkSabhasadhPhone
 );
 
-// 🆕 NEW: Complete Registration (Save all data to DB on agreement)
+// Complete Registration (Save all data to DB on agreement)
 router.post(
   '/complete-registration',
   authLimiter,
@@ -92,7 +92,63 @@ router.post(
   AuthController.completeRegistration
 );
 
-// 🆕 NEW: Login with PIN (for auto-login fallback)
+// 🆕 NEW: Register Leader with Vibhag Creation
+router.post(
+  '/register-leader',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('firebase_uid').isString().notEmpty().withMessage('Firebase UID is required'),
+    body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
+    body('phone').isString().trim().notEmpty().withMessage('Phone is required'),
+    body('district').isString().trim().notEmpty().withMessage('District is required'),
+    body('village').isString().trim().notEmpty().withMessage('Village/Vibhag name is required'),
+    body('dob').isString().notEmpty().withMessage('Date of birth is required'),
+    body('gender').isIn(['male', 'female']).withMessage('Gender must be male or female'),
+    body('address').optional().isString(),
+    body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
+    body('encrypted_recovery_key').isString().notEmpty().withMessage('Recovery key is required'),
+    body('recovery_key_salt').isString().notEmpty().withMessage('Recovery key salt is required'),
+    body('agreement_accepted').isBoolean(),
+  ]),
+  AuthController.registerLeader
+);
+
+// 🆕 NEW: Register Member to existing Vibhag
+router.post(
+  '/register-member',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('firebase_uid').isString().notEmpty().withMessage('Firebase UID is required'),
+    body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
+    body('phone').isString().trim().notEmpty().withMessage('Phone is required'),
+    body('district').isString().trim().notEmpty().withMessage('District is required'),
+    body('village').isString().trim().notEmpty().withMessage('Village is required'),
+    body('dob').isString().notEmpty().withMessage('Date of birth is required'),
+    body('gender').isIn(['male', 'female']).withMessage('Gender must be male or female'),
+    body('registration_type').isIn(['sabhasadh', 'secretary', 'treasurer']).withMessage('Invalid registration type'),
+    body('vibhag_id').isString().notEmpty().withMessage('Vibhag ID is required'),
+    body('leader_id').isString().notEmpty().withMessage('Leader ID is required'),
+    body('address').optional().isString(),
+    body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
+    body('encrypted_recovery_key').isString().notEmpty().withMessage('Recovery key is required'),
+    body('recovery_key_salt').isString().notEmpty().withMessage('Recovery key salt is required'),
+    body('agreement_accepted').isBoolean(),
+  ]),
+  AuthController.registerMember
+);
+
+// 🆕 NEW: Get available leaders in a location
+router.post(
+  '/get-leaders',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('district').isString().trim().notEmpty().withMessage('District is required'),
+    body('village').isString().trim().notEmpty().withMessage('Village is required'),
+  ]),
+  AuthController.getAvailableLeaders
+);
+
+// Login with PIN (for auto-login fallback)
 router.post(
   '/login',
   authLimiter,

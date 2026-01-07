@@ -14,7 +14,7 @@ export class LeaderController {
   // ✅ Helper function to extract storage path from full URL
   private static extractStoragePath(url: string | null): string | null {
     if (!url) return null;
-    
+
     try {
       // Extract path after 'user-documents/'
       const match = url.match(/user-documents\/(.+)$/);
@@ -42,7 +42,6 @@ export class LeaderController {
         return null;
       }
 
-      console.log(`✅ Signed URL created for: ${path}`);
       return data.signedUrl;
     } catch (error) {
       console.error('❌ Error creating signed URL:', error);
@@ -330,71 +329,82 @@ export class LeaderController {
    * Get all pending members for verification (Sabhasadh, Secretary, Treasurer)
    * Only accessible by verified Leaders
    */
+  // ✅ Optimized Pending Members Query
   static async getPendingMembers(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
-
-      if (!authReq.user) {
-        ApiResponse.error(res, 'Unauthorized', 401);
-        return;
-      }
-
       const leaderId = authReq.user.userId;
 
-      console.log('📋 Fetching pending members for leader:', leaderId);
+      const page = parseInt(req.query.page as string) || 1;
+      const limit = parseInt(req.query.limit as string) || 50;
+      const offset = (page - 1) * limit;
 
-      // Get leader's info and verify they are a verified leader
+      // Get leader info
       const { data: leader, error: leaderError } = await supabase
         .from('users')
-        .select('registration_type, district, village, is_verified, is_active')
+        .select('district, village')
         .eq('id', leaderId)
         .eq('registration_type', 'leader')
-        // .eq('is_verified', true)
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        console.log('❌ Invalid leader or not authorized:', leaderId);
-        ApiResponse.error(res, 'Only verified Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
         return;
       }
 
-      console.log('✅ Leader verified:', {
-        district: leader.district,
-        village: leader.village,
-      });
-
-      // Fetch pending members (Sabhasadh, Secretary, Treasurer) from same district/village
-      const { data: members, error } = await supabase
+      // ✅ Optimized query with specific field selection
+      const {
+        data: members,
+        error,
+        count,
+      } = await supabase
         .from('users')
-        .select('*')
+        .select(
+          `
+        id,
+        full_name,
+        phone,
+        registration_type,
+        district,
+        village,
+        photo_url,
+        aadhaar_url,
+        pan_url,
+        created_at
+      `,
+          { count: 'exact' }
+        )
         .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
         .eq('district', leader.district)
         .eq('village', leader.village)
         .eq('verification_status', 'pending')
         .eq('is_verified', false)
         .is('deleted_at', null)
-        .order('created_at', { ascending: true });
+        .order('created_at', { ascending: true })
+        .range(offset, offset + limit - 1);
 
-      if (error) {
-        console.error('❌ Error fetching pending members:', error);
-        throw error;
-      }
+      if (error) throw error;
 
-      console.log(`✅ Found ${members?.length || 0} pending members`);
-
-      // Transform all members with signed URLs
       const transformedMembers = await Promise.all(
-        (members || []).map((member) =>
-          LeaderController.transformUserWithSignedUrls(member)
-        )
+        (members || []).map((member) => LeaderController.transformUserWithSignedUrls(member))
       );
 
-      ApiResponse.success(res, {
-        members: transformedMembers,
-        count: transformedMembers.length,
-      }, 'Pending members fetched successfully');
+      ApiResponse.success(
+        res,
+        {
+          members: transformedMembers,
+          pagination: {
+            page,
+            limit,
+            total: count || 0,
+            totalPages: Math.ceil((count || 0) / limit),
+            hasMore: offset + limit < (count || 0),
+          },
+        },
+        'Pending members fetched successfully'
+      );
     } catch (error: any) {
       console.error('❌ Get pending members error:', error);
       ApiResponse.error(res, 'Failed to fetch pending members', 500);
@@ -431,7 +441,7 @@ export class LeaderController {
         .select('registration_type, district, village, is_verified, full_name')
         .eq('id', leaderId)
         .eq('registration_type', 'leader')
-        .eq('is_verified', true)
+        // .eq('is_verified', true)
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -456,11 +466,7 @@ export class LeaderController {
 
       if (memberError || !member) {
         console.log('❌ Member not found or not eligible for verification');
-        ApiResponse.error(
-          res,
-          'Member not found or not eligible for verification',
-          404
-        );
+        ApiResponse.error(res, 'Member not found or not eligible for verification', 404);
         return;
       }
 
@@ -488,13 +494,15 @@ export class LeaderController {
 
       console.log('✅ Member approved successfully:', updatedMember.full_name);
 
-      const transformedMember = await LeaderController.transformUserWithSignedUrls(
-        updatedMember
-      );
+      const transformedMember = await LeaderController.transformUserWithSignedUrls(updatedMember);
 
-      ApiResponse.success(res, {
-        member: transformedMember,
-      }, 'Member approved successfully');
+      ApiResponse.success(
+        res,
+        {
+          member: transformedMember,
+        },
+        'Member approved successfully'
+      );
     } catch (error: any) {
       console.error('❌ Approve member error:', error);
       ApiResponse.error(res, 'Failed to approve member', 500);
@@ -595,13 +603,15 @@ export class LeaderController {
 
       console.log('✅ Member rejected successfully:', updatedMember.full_name);
 
-      const transformedMember = await LeaderController.transformUserWithSignedUrls(
-        updatedMember
-      );
+      const transformedMember = await LeaderController.transformUserWithSignedUrls(updatedMember);
 
-      ApiResponse.success(res, {
-        member: transformedMember,
-      }, 'Member rejected successfully');
+      ApiResponse.success(
+        res,
+        {
+          member: transformedMember,
+        },
+        'Member rejected successfully'
+      );
     } catch (error: any) {
       console.error('❌ Reject member error:', error);
       ApiResponse.error(res, 'Failed to reject member', 500);
@@ -670,14 +680,18 @@ export class LeaderController {
 
       console.log('✅ Stats fetched:', { pending, approved, rejected });
 
-      ApiResponse.success(res, {
-        pending: pending || 0,
-        approved: approved || 0,
-        rejected: rejected || 0,
-        total: (pending || 0) + (approved || 0) + (rejected || 0),
-        district: leader.district,
-        village: leader.village,
-      }, 'Statistics fetched successfully');
+      ApiResponse.success(
+        res,
+        {
+          pending: pending || 0,
+          approved: approved || 0,
+          rejected: rejected || 0,
+          total: (pending || 0) + (approved || 0) + (rejected || 0),
+          district: leader.district,
+          village: leader.village,
+        },
+        'Statistics fetched successfully'
+      );
     } catch (error: any) {
       console.error('❌ Get stats error:', error);
       ApiResponse.error(res, 'Failed to fetch statistics', 500);
@@ -690,57 +704,76 @@ export class LeaderController {
   static async getVerifiedMembers(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
-
-      if (!authReq.user) {
-        ApiResponse.error(res, 'Unauthorized', 401);
-        return;
-      }
-
       const leaderId = authReq.user.userId;
 
-      console.log('✅ Fetching verified members for leader:', leaderId);
+      const page = parseInt(req.query.page as string) || 1;
+      const limit = parseInt(req.query.limit as string) || 50;
+      const offset = (page - 1) * limit;
 
-      // Verify leader
       const { data: leader, error: leaderError } = await supabase
         .from('users')
-        .select('district, village, registration_type, is_verified')
+        .select('district, village')
         .eq('id', leaderId)
         .eq('registration_type', 'leader')
-        // .eq('is_verified', true)
+        .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only verified Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
         return;
       }
 
-      // Get verified members
-      const { data: members, error } = await supabase
+      // ✅ Optimized query
+      const {
+        data: members,
+        error,
+        count,
+      } = await supabase
         .from('users')
-        .select('*')
+        .select(
+          `
+        id,
+        full_name,
+        phone,
+        registration_type,
+        district,
+        village,
+        photo_url,
+        verified_at,
+        verified_by
+      `,
+          { count: 'exact' }
+        )
         .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
         .eq('district', leader.district)
         .eq('village', leader.village)
         .eq('verification_status', 'approved')
         .eq('is_verified', true)
         .is('deleted_at', null)
-        .order('verified_at', { ascending: false });
+        .order('verified_at', { ascending: false })
+        .range(offset, offset + limit - 1);
 
-      if (error) {
-        throw error;
-      }
+      if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) =>
-          LeaderController.transformUserWithSignedUrls(member)
-        )
+        (members || []).map((member) => LeaderController.transformUserWithSignedUrls(member))
       );
 
-      ApiResponse.success(res, {
-        members: transformedMembers,
-        count: transformedMembers.length,
-      }, 'Verified members fetched successfully');
+      ApiResponse.success(
+        res,
+        {
+          members: transformedMembers,
+          pagination: {
+            page,
+            limit,
+            total: count || 0,
+            totalPages: Math.ceil((count || 0) / limit),
+            hasMore: offset + limit < (count || 0),
+          },
+        },
+        'Verified members fetched successfully'
+      );
     } catch (error: any) {
       console.error('❌ Get verified members error:', error);
       ApiResponse.error(res, 'Failed to fetch verified members', 500);
@@ -794,15 +827,17 @@ export class LeaderController {
       }
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) =>
-          LeaderController.transformUserWithSignedUrls(member)
-        )
+        (members || []).map((member) => LeaderController.transformUserWithSignedUrls(member))
       );
 
-      ApiResponse.success(res, {
-        members: transformedMembers,
-        count: transformedMembers.length,
-      }, 'Rejected members fetched successfully');
+      ApiResponse.success(
+        res,
+        {
+          members: transformedMembers,
+          count: transformedMembers.length,
+        },
+        'Rejected members fetched successfully'
+      );
     } catch (error: any) {
       console.error('❌ Get rejected members error:', error);
       ApiResponse.error(res, 'Failed to fetch rejected members', 500);

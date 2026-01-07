@@ -6,14 +6,7 @@ import { ValidatorMiddleware } from '../middleware/validator.middleware';
 
 const router = Router();
 
-// ========================================
-// ALL ROUTES REQUIRE AUTHENTICATION
-// ========================================
 router.use(AuthMiddleware.authenticate);
-
-// ========================================
-// PROFILE MANAGEMENT ROUTES (All Users)
-// ========================================
 
 // Get profile (any authenticated user)
 router.get('/profile', LeaderController.getProfile);

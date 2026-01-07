@@ -33,7 +33,7 @@ export class AuthController {
     }
   }
 
-  // 🆕 Verify Firebase Token Only (DON'T save to DB)
+  // Verify Firebase Token Only (DON'T save to DB)
   static async verifyFirebaseTokenOnly(req: Request, res: Response) {
     try {
       const { phone, id_token } = req.body;
@@ -57,7 +57,7 @@ export class AuthController {
     }
   }
 
-  // 🆕 Check if Leader phone already exists
+  // Check if Leader phone already exists
   static async checkLeaderPhone(req: Request, res: Response) {
     try {
       const { phone } = req.body;
@@ -92,7 +92,7 @@ export class AuthController {
     }
   }
 
-  // 🆕 Check if Sabhasadh exists in other app
+  // Check if Sabhasadh exists in other app
   static async checkSabhasadhPhone(req: Request, res: Response) {
     try {
       const { phone } = req.body;
@@ -145,7 +145,381 @@ export class AuthController {
     }
   }
 
-  // 🆕 Complete Registration (Save everything to DB) - WITH JWT TOKENS
+  // 🆕 Register Leader with Vibhag Creation
+  static async registerLeader(req: Request, res: Response): Promise<void> {
+    try {
+      console.log('📥 Register Leader request:', req.body);
+
+      const {
+        firebase_uid,
+        full_name,
+        phone,
+        district,
+        village, // This becomes vibhag_name
+        dob,
+        gender,
+        address,
+        aadhaar_url,
+        pan_url,
+        photo_url,
+        pin_hash,
+        encrypted_recovery_key,
+        recovery_key_salt,
+        agreement_accepted,
+      } = req.body;
+
+      // Check if phone already exists
+      const { data: existingUser } = await supabase
+        .from('users')
+        .select('id')
+        .eq('phone', phone)
+        .is('deleted_at', null)
+        .single();
+
+      if (existingUser) {
+        res.status(400).json({
+          success: false,
+          error: 'Phone number already registered',
+        });
+        return;
+      }
+
+      // Check if Vibhag already exists
+      const { data: existingVibhag } = await supabase
+        .from('vibhags')
+        .select('id, vibhag_name')
+        .eq('district', district)
+        .eq('vibhag_name', village)
+        .is('deleted_at', null)
+        .single();
+
+      if (existingVibhag) {
+        res.status(400).json({
+          success: false,
+          error: `Vibhag "${village}" already exists in ${district}. Please choose a different name.`,
+        });
+        return;
+      }
+
+      // Start transaction: Create user + Create vibhag
+
+      // 1. Create User
+      const { data: newUser, error: userError } = await supabase
+        .from('users')
+        .insert({
+          firebase_uid,
+          full_name,
+          phone,
+          registration_type: 'leader',
+          district,
+          village,
+          dob,
+          gender,
+          address,
+          aadhaar_url,
+          pan_url,
+          photo_url,
+          pin_hash,
+          encrypted_recovery_key,
+          recovery_key_salt,
+          agreement_accepted,
+          agreement_accepted_at: agreement_accepted ? new Date().toISOString() : null,
+          is_active: true,
+          is_verified: false,
+          verification_status: 'pending',
+        })
+        .select()
+        .single();
+
+      if (userError || !newUser) {
+        console.error('❌ User creation error:', userError);
+        res.status(500).json({
+          success: false,
+          error: 'Failed to create user account',
+        });
+        return;
+      }
+
+      console.log('✅ User created:', newUser.id);
+
+      // 2. Create Vibhag
+      const { data: newVibhag, error: vibhagError } = await supabase
+        .from('vibhags')
+        .insert({
+          vibhag_name: village,
+          district,
+          leader_id: newUser.id,
+          is_active: true,
+          verification_status: 'pending',
+          total_members: 1, // Leader counts as first member
+        })
+        .select()
+        .single();
+
+      if (vibhagError || !newVibhag) {
+        console.error('❌ Vibhag creation error:', vibhagError);
+
+        // Rollback: Delete user
+        await supabase.from('users').delete().eq('id', newUser.id);
+
+        res.status(500).json({
+          success: false,
+          error: 'Failed to create Vibhag',
+        });
+        return;
+      }
+
+      console.log('✅ Vibhag created:', newVibhag.id);
+
+      // 3. Update user with vibhag_id
+      const { error: updateError } = await supabase
+        .from('users')
+        .update({ vibhag_id: newVibhag.id })
+        .eq('id', newUser.id);
+
+      if (updateError) {
+        console.error('❌ User update error:', updateError);
+      }
+
+      // Generate tokens
+      const accessToken = JWTUtil.generateAccessToken(newUser.id, phone);
+      const refreshToken = JWTUtil.generateRefreshToken(newUser.id);
+
+      // Save refresh token
+      await supabase
+        .from('users')
+        .update({
+          refresh_token: refreshToken,
+          refresh_token_expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          last_login_at: new Date().toISOString(),
+        })
+        .eq('id', newUser.id);
+
+      res.status(201).json({
+        success: true,
+        message: 'Leader registered successfully',
+        data: {
+          user_id: newUser.id,
+          vibhag_id: newVibhag.id,
+          phone: newUser.phone,
+          full_name: newUser.full_name,
+          registration_type: newUser.registration_type,
+          dob: newUser.dob,
+          gender: newUser.gender,
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        },
+      });
+    } catch (error: any) {
+      console.error('❌ Register Leader error:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
+  // 🆕 Register Member to existing Vibhag
+  static async registerMember(req: Request, res: Response): Promise<void> {
+    try {
+      console.log('📥 Register Member request:', req.body);
+
+      const {
+        firebase_uid,
+        full_name,
+        phone,
+        district,
+        village,
+        dob,
+        gender,
+        registration_type,
+        vibhag_id,
+        leader_id,
+        address,
+        aadhaar_url,
+        pan_url,
+        photo_url,
+        pin_hash,
+        encrypted_recovery_key,
+        recovery_key_salt,
+        agreement_accepted,
+      } = req.body;
+
+      // Check if phone already exists
+      const { data: existingUser } = await supabase
+        .from('users')
+        .select('id')
+        .eq('phone', phone)
+        .is('deleted_at', null)
+        .single();
+
+      if (existingUser) {
+        res.status(400).json({
+          success: false,
+          error: 'Phone number already registered',
+        });
+        return;
+      }
+
+      // Verify Vibhag exists
+      const { data: vibhag, error: vibhagError } = await supabase
+        .from('vibhags')
+        .select('id, leader_id')
+        .eq('id', vibhag_id)
+        .is('deleted_at', null)
+        .single();
+
+      if (vibhagError || !vibhag) {
+        res.status(404).json({
+          success: false,
+          error: 'Vibhag not found',
+        });
+        return;
+      }
+
+      // Create Member
+      const { data: newUser, error: userError } = await supabase
+        .from('users')
+        .insert({
+          firebase_uid,
+          full_name,
+          phone,
+          registration_type,
+          district,
+          village,
+          dob,
+          gender,
+          address,
+          aadhaar_url,
+          pan_url,
+          photo_url,
+          vibhag_id,
+          leader_id,
+          pin_hash,
+          encrypted_recovery_key,
+          recovery_key_salt,
+          agreement_accepted,
+          agreement_accepted_at: agreement_accepted ? new Date().toISOString() : null,
+          is_active: true,
+          is_verified: false,
+          verification_status: 'pending',
+        })
+        .select()
+        .single();
+
+      if (userError || !newUser) {
+        console.error('❌ Member creation error:', userError);
+        res.status(500).json({
+          success: false,
+          error: 'Failed to create member account',
+        });
+        return;
+      }
+
+      console.log('✅ Member created:', newUser.id);
+
+      // Generate tokens
+      const accessToken = JWTUtil.generateAccessToken(newUser.id, phone);
+      const refreshToken = JWTUtil.generateRefreshToken(newUser.id);
+
+      // Save refresh token
+      await supabase
+        .from('users')
+        .update({
+          refresh_token: refreshToken,
+          refresh_token_expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          last_login_at: new Date().toISOString(),
+        })
+        .eq('id', newUser.id);
+
+      res.status(201).json({
+        success: true,
+        message: 'Member registered successfully',
+        data: {
+          user_id: newUser.id,
+          vibhag_id: newUser.vibhag_id,
+          phone: newUser.phone,
+          full_name: newUser.full_name,
+          registration_type: newUser.registration_type,
+          dob: newUser.dob,
+          gender: newUser.gender,
+          leader_id: newUser.leader_id,
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        },
+      });
+    } catch (error: any) {
+      console.error('❌ Register Member error:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
+  // 🆕 Get available leaders in a location
+  static async getAvailableLeaders(req: Request, res: Response): Promise<void> {
+    try {
+      const { district, village } = req.body;
+
+      console.log(`🔍 Fetching leaders for: ${village}, ${district}`);
+
+      // Find vibhag
+      const { data: vibhag } = await supabase
+        .from('vibhags')
+        .select('id, leader_id')
+        .eq('district', district)
+        .eq('vibhag_name', village)
+        .is('deleted_at', null)
+        .single();
+
+      if (!vibhag || !vibhag.leader_id) {
+        res.status(200).json({
+          success: true,
+          data: [],
+          message: 'No leaders found for this location',
+        });
+        return;
+      }
+
+      // Get leader details
+      const { data: leader, error } = await supabase
+        .from('users')
+        .select('id, full_name, phone, is_verified')
+        .eq('id', vibhag.leader_id)
+        .eq('is_active', true)
+        .is('deleted_at', null)
+        .single();
+
+      if (error || !leader) {
+        res.status(200).json({
+          success: true,
+          data: [],
+        });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        data: [
+          {
+            id: leader.id,
+            name: leader.full_name,
+            phone: leader.phone,
+            is_verified: leader.is_verified,
+          },
+        ],
+      });
+    } catch (error: any) {
+      console.error('❌ Get leaders error:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
+  // Complete Registration (Save everything to DB) - WITH JWT TOKENS
   static async completeRegistration(req: Request, res: Response) {
     try {
       const {
@@ -168,11 +542,55 @@ export class AuthController {
         aadhaar_url,
         pan_url,
         photo_url,
+        dob,
+        gender,
+        leader_id,
       } = user_data;
 
       // Validate required fields
       if (!registration_type || !full_name || !phone) {
         throw new Error('Missing required fields: registration_type, full_name, or phone');
+      }
+
+      // Validate leader_id for members
+      if (
+        registration_type === 'sabhasadh' ||
+        registration_type === 'secretary' ||
+        registration_type === 'treasurer'
+      ) {
+        if (!leader_id) {
+          return res.status(400).json({
+            success: false,
+            error: 'Leader ID is required for Sabhasadh, Secretary, and Treasurer registration',
+          });
+        }
+
+        // Verify leader exists and is active
+        const { data: leader, error: leaderError } = await supabase
+          .from('users')
+          .select('id, registration_type, is_active')
+          .eq('id', leader_id)
+          .eq('registration_type', 'leader')
+          .eq('is_active', true)
+          .is('deleted_at', null)
+          .single();
+
+        if (leaderError || !leader) {
+          return res.status(400).json({
+            success: false,
+            error: 'Invalid Leader ID. Leader not found or inactive.',
+          });
+        }
+
+        console.log('✅ Valid leader found:', leader_id);
+      }
+
+      // Validate gender if provided
+      if (gender && gender !== 'male' && gender !== 'female') {
+        return res.status(400).json({
+          success: false,
+          error: 'Gender must be either "male" or "female"',
+        });
       }
 
       // Check if user already exists
@@ -206,6 +624,9 @@ export class AuthController {
           aadhaar_url: aadhaar_url || null,
           pan_url: pan_url || null,
           photo_url: photo_url || null,
+          dob: dob || null,
+          gender: gender || null,
+          leader_id: leader_id || null,
           pin_hash,
           encrypted_recovery_key,
           recovery_key_salt,
@@ -223,14 +644,14 @@ export class AuthController {
         throw new Error(`Registration failed: ${insertError.message}`);
       }
 
-      // 🔑 Generate JWT tokens
+      // Generate JWT tokens
       const accessToken = JWTUtil.generateAccessToken(newUser.id, newUser.phone);
       const refreshToken = JWTUtil.generateRefreshToken(newUser.id);
 
       // Save refresh token to database
       await supabase.from('users').update({ refresh_token: refreshToken }).eq('id', newUser.id);
 
-      // ✅ Return user data WITH tokens
+      // Return user data WITH tokens
       res.status(201).json({
         success: true,
         message: 'Registration completed successfully',
@@ -242,7 +663,9 @@ export class AuthController {
           phone: newUser.phone,
           full_name: newUser.full_name,
           registration_type: newUser.registration_type,
-          // ⚠️ CRITICAL: Include tokens
+          dob: newUser.dob,
+          gender: newUser.gender,
+          leader_id: newUser.leader_id,
           access_token: accessToken,
           refresh_token: refreshToken,
         },
@@ -253,7 +676,7 @@ export class AuthController {
     }
   }
 
-  // 🆕 NEW: Login with PIN
+  // Login with PIN
   static async loginWithPin(req: Request, res: Response) {
     try {
       const { phone, pin_hash } = req.body;
@@ -307,7 +730,9 @@ export class AuthController {
           registration_type: user.registration_type,
           firebase_uid: user.firebase_uid,
           photo_url: user.photo_url,
-          // ⚠️ CRITICAL: Include tokens
+          dob: user.dob,
+          gender: user.gender,
+          leader_id: user.leader_id,
           access_token: accessToken,
           refresh_token: refreshToken,
         },
@@ -603,7 +1028,7 @@ export class AuthController {
       const { data: user, error } = await supabase
         .from('users')
         .select(
-          'id, phone, encrypted_recovery_key, recovery_key_salt, pin_hash, firebase_uid, full_name, registration_type, photo_url, is_active, deleted_at'
+          'id, phone, encrypted_recovery_key, recovery_key_salt, pin_hash, firebase_uid, full_name, registration_type, photo_url, is_active, deleted_at, dob, gender, leader_id'
         )
         .eq('phone', phone)
         .is('deleted_at', null)
@@ -636,9 +1061,8 @@ export class AuthController {
       }
 
       try {
-        // ✅ CORRECT: Treat salt as UTF8 STRING (not raw bytes)
-        // This matches Flutter's: utf8.encode(salt)
-        const saltString = user.recovery_key_salt; // Keep as string
+        // Treat salt as UTF8 STRING (not raw bytes)
+        const saltString = user.recovery_key_salt;
 
         // Create HMAC with UTF8 encoded salt string as key
         const hmac = crypto.createHmac('sha256', saltString);
@@ -681,6 +1105,9 @@ export class AuthController {
             firebase_uid: user.firebase_uid,
             photo_url: user.photo_url,
             pin_hash: user.pin_hash,
+            dob: user.dob,
+            gender: user.gender,
+            leader_id: user.leader_id,
             access_token: accessToken,
             refresh_token: refreshToken,
           },
