@@ -9,6 +9,7 @@ import { ErrorHandler } from './middleware/errorHandler.middleware';
 import { DatabaseConfig } from './config/database.config';
 import authRoutes from './routes/auth.routes';
 import leaderRoutes from './routes/leader.routes';
+import vibhagRoutes from './routes/vibhag.routes'; // ✅ NEW
 import { logger } from './utils/logger.util';
 
 const app: Application = express();
@@ -86,9 +87,12 @@ app.get('/health', async (_req, res) => {
   });
 });
 
+// ✅ API Routes
 app.use('/api/auth', authRoutes);
 app.use('/api/leader', leaderRoutes);
+app.use('/api/vibhag', vibhagRoutes); // ✅ NEW
 
+// ✅ Development route logging
 if (CONFIG.NODE_ENV === 'development') {
   console.log('\n📍 Registered API Routes:');
   console.log('='.repeat(50));
@@ -129,9 +133,15 @@ if (CONFIG.NODE_ENV === 'development') {
   console.log('-'.repeat(50));
   printRoutes('/api/leader', leaderRoutes.stack);
 
+  // ✅ Print vibhag routes
+  console.log('\n🏘️  Vibhag Routes (/api/vibhag):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/vibhag', vibhagRoutes.stack);
+
   console.log('\n' + '='.repeat(50) + '\n');
 }
 
+// 404 Handler
 app.use((req: Request, res: Response, next: NextFunction) => {
   logger.warn('Route not found', {
     method: req.method,
@@ -147,6 +157,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   });
 });
 
+// Global error handler
 app.use(ErrorHandler.handle);
 
 export default app;

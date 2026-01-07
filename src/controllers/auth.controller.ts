@@ -464,10 +464,10 @@ export class AuthController {
 
       console.log(`🔍 Fetching leaders for: ${village}, ${district}`);
 
-      // Find vibhag
+      // Find vibhag with verification status
       const { data: vibhag } = await supabase
         .from('vibhags')
-        .select('id, leader_id')
+        .select('id, leader_id, verification_status, is_active')
         .eq('district', district)
         .eq('vibhag_name', village)
         .is('deleted_at', null)
@@ -478,6 +478,16 @@ export class AuthController {
           success: true,
           data: [],
           message: 'No leaders found for this location',
+        });
+        return;
+      }
+
+      // Check if vibhag is active
+      if (!vibhag.is_active) {
+        res.status(200).json({
+          success: true,
+          data: [],
+          message: 'Vibhag exists but is inactive',
         });
         return;
       }
@@ -507,6 +517,9 @@ export class AuthController {
             name: leader.full_name,
             phone: leader.phone,
             is_verified: leader.is_verified,
+            vibhag_id: vibhag.id,
+            vibhag_verification_status: vibhag.verification_status, // ✅ NEW: Added vibhag verification
+            vibhag_is_active: vibhag.is_active,
           },
         ],
       });
