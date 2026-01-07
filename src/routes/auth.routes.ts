@@ -1,11 +1,14 @@
-// backend/src/routes/auth.routes.ts
-
 import { Router } from 'express';
 import { body } from 'express-validator';
 import { AuthController } from '../controllers/auth.controller';
 import { AuthMiddleware } from '../middleware/auth.middleware';
 import { ValidatorMiddleware } from '../middleware/validator.middleware';
-import { authLimiter } from '../middleware/rateLimiter.middleware';
+import {
+  authLimiter,
+  otpLimiter,
+  loginLimiter,
+  registrationLimiter,
+} from '../middleware/rateLimiter.middleware';
 import { Validators } from '../utils/validators.util';
 
 const router = Router();
@@ -13,13 +16,9 @@ const router = Router();
 // Send OTP
 router.post(
   '/send-otp',
-  authLimiter,
+  otpLimiter,
   ValidatorMiddleware.validate([
-    body('phone')
-      .isString()
-      .trim()
-      .custom((value) => Validators.isValidPhone(value))
-      .withMessage('Invalid phone number format'),
+    body('phone').isString().trim().notEmpty().withMessage('Phone number is required'),
   ]),
   AuthController.sendOTP
 );
@@ -46,7 +45,7 @@ router.post(
   AuthController.verifyFirebaseTokenOnly
 );
 
-// Check if user phone exists and is verified (NO AUTH REQUIRED)
+// ✅ Check if user phone exists (UPDATED - No strict validation)
 router.post(
   '/check-phone',
   authLimiter,
@@ -54,8 +53,10 @@ router.post(
     body('phone')
       .isString()
       .trim()
-      .custom((value) => Validators.isValidPhone(value))
-      .withMessage('Invalid phone number format'),
+      .notEmpty()
+      .withMessage('Phone number is required')
+      .isLength({ min: 10, max: 13 })
+      .withMessage('Phone number must be between 10-13 characters'),
   ]),
   AuthController.checkUserPhone
 );
@@ -64,7 +65,7 @@ router.post(
 router.post(
   '/check-leader-phone',
   authLimiter,
-  ValidatorMiddleware.validate([body('phone').isString().trim()]),
+  ValidatorMiddleware.validate([body('phone').isString().trim().notEmpty()]),
   AuthController.checkLeaderPhone
 );
 
@@ -72,7 +73,7 @@ router.post(
 router.post(
   '/check-sabhasadh',
   authLimiter,
-  ValidatorMiddleware.validate([body('phone').isString().trim()]),
+  ValidatorMiddleware.validate([body('phone').isString().trim().notEmpty()]),
   AuthController.checkSabhasadhPhone
 );
 
@@ -92,10 +93,10 @@ router.post(
   AuthController.completeRegistration
 );
 
-// 🆕 NEW: Register Leader with Vibhag Creation
+// Register Leader with Vibhag Creation
 router.post(
   '/register-leader',
-  authLimiter,
+  registrationLimiter,
   ValidatorMiddleware.validate([
     body('firebase_uid').isString().notEmpty().withMessage('Firebase UID is required'),
     body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
@@ -113,10 +114,10 @@ router.post(
   AuthController.registerLeader
 );
 
-// 🆕 NEW: Register Member to existing Vibhag
+// Register Member to existing Vibhag
 router.post(
   '/register-member',
-  authLimiter,
+  registrationLimiter,
   ValidatorMiddleware.validate([
     body('firebase_uid').isString().notEmpty().withMessage('Firebase UID is required'),
     body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
@@ -125,7 +126,9 @@ router.post(
     body('village').isString().trim().notEmpty().withMessage('Village is required'),
     body('dob').isString().notEmpty().withMessage('Date of birth is required'),
     body('gender').isIn(['male', 'female']).withMessage('Gender must be male or female'),
-    body('registration_type').isIn(['sabhasadh', 'secretary', 'treasurer']).withMessage('Invalid registration type'),
+    body('registration_type')
+      .isIn(['sabhasadh', 'secretary', 'treasurer'])
+      .withMessage('Invalid registration type'),
     body('vibhag_id').isString().notEmpty().withMessage('Vibhag ID is required'),
     body('leader_id').isString().notEmpty().withMessage('Leader ID is required'),
     body('address').optional().isString(),
@@ -137,7 +140,7 @@ router.post(
   AuthController.registerMember
 );
 
-// 🆕 NEW: Get available leaders in a location
+// Get available leaders in a location
 router.post(
   '/get-leaders',
   authLimiter,
@@ -148,10 +151,10 @@ router.post(
   AuthController.getAvailableLeaders
 );
 
-// Login with PIN (for auto-login fallback)
+// Login with PIN
 router.post(
   '/login',
-  authLimiter,
+  loginLimiter,
   ValidatorMiddleware.validate([
     body('phone').isString().trim().notEmpty().withMessage('Phone is required'),
     body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
@@ -186,16 +189,17 @@ router.post(
   '/verify-recovery-passkey',
   authLimiter,
   ValidatorMiddleware.validate([
-    body('phone')
+    body('phone').isString().trim().notEmpty().withMessage('Phone number is required'),
+    body('recovery_passkey')
       .isString()
       .trim()
-      .custom((value) => Validators.isValidPhone(value))
-      .withMessage('Invalid phone number format'),
-    body('recovery_passkey').isString().trim().isLength({ min: 24, max: 24 }).withMessage('Recovery passkey must be 24 characters'),
+      .isLength({ min: 24, max: 24 })
+      .withMessage('Recovery passkey must be 24 characters'),
   ]),
   AuthController.verifyRecoveryPasskey
 );
 
+// Verify session
 router.post(
   '/verify-session',
   authLimiter,

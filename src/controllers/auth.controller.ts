@@ -3,6 +3,7 @@ import admin from '../config/firebase.config';
 import { supabase } from '../config/supabase.config';
 import { JWTUtil } from '../utils/jwt.util';
 import * as crypto from 'crypto';
+import { Validators } from '../utils/validators.util';
 
 export class AuthController {
   // Helper: Handle errors
@@ -920,81 +921,59 @@ export class AuthController {
     }
   }
 
+  // Check if user phone exists
   static async checkUserPhone(req: Request, res: Response): Promise<void> {
     try {
-      const { phone } = req.body;
+      let { phone } = req.body;
 
-      // Check if user exists using Supabase
-      const { data: user, error } = await supabase
+      console.log('🔍 Checking if phone exists:', phone);
+
+      if (!phone || phone.trim().length === 0) {
+        res.status(400).json({
+          success: false,
+          error: 'Phone number is required',
+        });
+        return;
+      }
+
+      // ✅ Normalize phone to +91XXXXXXXXXX format
+      phone = Validators.normalizePhone(phone);
+      console.log('📱 Normalized phone:', phone);
+
+      // Check if phone exists in users table
+      const { data: existingUser, error } = await supabase
         .from('users')
-        .select('id, is_verified, is_active, created_at, registration_type')
+        .select('id, phone, registration_type, is_active, is_verified')
         .eq('phone', phone)
         .is('deleted_at', null)
         .single();
 
-      // Handle not found case (PGRST116 is Supabase's "no rows" error)
-      if (error && error.code === 'PGRST116') {
-        console.log(`❌ Phone not found: ${phone}`);
-        res.json({
-          success: true,
-          exists: false,
-          isVerified: false,
-          message: 'Phone number not registered',
-        });
-        return;
+      if (error && error.code !== 'PGRST116') {
+        throw error;
       }
 
-      // Handle other errors
-      if (error) {
-        console.error(`❌ Database error:`, error);
-        res.status(500).json({
-          success: false,
-          message: 'Database error',
-          error: process.env.NODE_ENV === 'development' ? error : undefined,
-        });
-        return;
-      }
+      const exists = !!existingUser;
 
-      // User exists but not verified
-      if (!user.is_verified) {
-        console.log(`⚠️ Phone not verified: ${phone}`);
-        res.json({
-          success: true,
-          exists: true,
-          isVerified: false,
-          message: 'Phone number not verified. Please complete registration first.',
-        });
-        return;
-      }
+      console.log(exists ? '✅ Phone exists' : '❌ Phone not found');
 
-      // User exists but inactive
-      if (!user.is_active) {
-        console.log(`⚠️ User inactive: ${phone}`);
-        res.json({
-          success: true,
-          exists: true,
-          isVerified: true,
-          isActive: false,
-          message: 'Account is inactive. Please contact support.',
-        });
-        return;
-      }
-
-      // All checks passed
-      console.log(`✅ Phone verified and active: ${phone}`);
-      res.json({
+      res.status(200).json({
         success: true,
-        exists: true,
-        isVerified: true,
-        isActive: true,
-        message: 'Phone number is valid',
+        exists,
+        user: exists
+          ? {
+              id: existingUser.id,
+              phone: existingUser.phone,
+              registration_type: existingUser.registration_type,
+              is_active: existingUser.is_active,
+              is_verified: existingUser.is_verified,
+            }
+          : null,
       });
     } catch (error: any) {
-      console.error('❌ Error checking phone:', error);
+      console.error('❌ Check phone error:', error);
       res.status(500).json({
         success: false,
-        message: 'Internal server error',
-        error: process.env.NODE_ENV === 'development' ? error.message : undefined,
+        error: error.message || 'Internal server error',
       });
     }
   }
