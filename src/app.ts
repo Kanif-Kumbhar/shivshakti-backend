@@ -8,8 +8,8 @@ import { apiLimiter } from './middleware/rateLimiter.middleware';
 import { ErrorHandler } from './middleware/errorHandler.middleware';
 import { DatabaseConfig } from './config/database.config';
 import authRoutes from './routes/auth.routes';
-import leaderRoutes from './routes/user.routes';
-import vibhagRoutes from './routes/vibhag.routes'; // ✅ NEW
+import userRoutes from './routes/user.routes';
+import vibhagRoutes from './routes/vibhag.routes';
 import { logger } from './utils/logger.util';
 
 const app: Application = express();
@@ -89,8 +89,8 @@ app.get('/health', async (_req, res) => {
 
 // ✅ API Routes
 app.use('/api/auth', authRoutes);
-app.use('/api/leader', leaderRoutes);
-app.use('/api/vibhag', vibhagRoutes); // ✅ NEW
+app.use('/api/v1/user', userRoutes); // ✅ CHANGED: Now matches Flutter app
+app.use('/api/vibhag', vibhagRoutes);
 
 // ✅ Development route logging
 if (CONFIG.NODE_ENV === 'development') {
@@ -128,12 +128,12 @@ if (CONFIG.NODE_ENV === 'development') {
   console.log('-'.repeat(50));
   printRoutes('/api/auth', authRoutes.stack);
 
-  // Print leader routes
-  console.log('\n👥 Leader Routes (/api/leader):');
+  // Print user routes
+  console.log('\n👥 User Routes (/api/v1/user):');
   console.log('-'.repeat(50));
-  printRoutes('/api/leader', leaderRoutes.stack);
+  printRoutes('/api/v1/user', userRoutes.stack);
 
-  // ✅ Print vibhag routes
+  // Print vibhag routes
   console.log('\n🏘️  Vibhag Routes (/api/vibhag):');
   console.log('-'.repeat(50));
   printRoutes('/api/vibhag', vibhagRoutes.stack);

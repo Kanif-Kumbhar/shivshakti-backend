@@ -27,6 +27,8 @@ router.put(
     body('dob').optional().isISO8601().withMessage('Invalid date format'),
     body('date_of_birth').optional().isISO8601().withMessage('Invalid date format'),
     body('gender').optional().isIn(['male', 'female', 'other']).withMessage('Invalid gender'),
+    body('photo_url').optional().isString(), // ✅ Add photo_url validation
+    body('photoUrl').optional().isString(), // ✅ Add photoUrl validation
   ]),
   UserController.updateProfile
 );
@@ -55,7 +57,6 @@ router.delete('/profile', UserController.deleteAccount);
 // VERIFICATION ROUTES (LEADER ONLY) 🔒
 // ========================================
 
-// ✅ Only Leaders can access these routes
 router.get(
   '/verification/pending',
   AuthMiddleware.requireRole('leader'),
