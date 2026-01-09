@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { body } from 'express-validator';
-import { UserController } from '../controllers/user.controller';
-import { AuthMiddleware } from '../middleware/auth.middleware';
-import { ValidatorMiddleware } from '../middleware/validator.middleware';
+import { UserController } from '../../controllers/user.controller';
+import { AuthMiddleware } from '../../middleware/auth.middleware';
+import { ValidatorMiddleware } from '../../middleware/validator.middleware';
 
 const router = Router();
 

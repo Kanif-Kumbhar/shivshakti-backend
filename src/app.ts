@@ -8,9 +8,10 @@ import { apiLimiter } from './middleware/rateLimiter.middleware';
 import { ErrorHandler } from './middleware/errorHandler.middleware';
 import { DatabaseConfig } from './config/database.config';
 import authRoutes from './routes/auth.routes';
-import userRoutes from './routes/user.routes';
+import userRoutes from './routes/v1/user.routes';
 import vibhagRoutes from './routes/vibhag.routes';
 import { logger } from './utils/logger.util';
+import workLocationRoutes from './routes/v1/workLocation.routes';
 
 const app: Application = express();
 
@@ -89,8 +90,9 @@ app.get('/health', async (_req, res) => {
 
 // ✅ API Routes
 app.use('/api/auth', authRoutes);
-app.use('/api/v1/user', userRoutes); // ✅ CHANGED: Now matches Flutter app
+app.use('/api/v1/user', userRoutes);
 app.use('/api/vibhag', vibhagRoutes);
+app.use('/api/v1/work-location', workLocationRoutes);
 
 // ✅ Development route logging
 if (CONFIG.NODE_ENV === 'development') {
