@@ -2,7 +2,6 @@ import { Request, Response } from 'express';
 import { ApiResponse } from '../utils/apiResponse.util';
 import { supabase } from '../config/supabase.config';
 
-// Extend Request interface inline
 interface AuthRequest extends Request {
   user?: {
     userId: string;
@@ -11,7 +10,6 @@ interface AuthRequest extends Request {
 }
 
 export class UserController {
-  // ✅ Helper function to extract storage path from full URL
   private static extractStoragePath(url: string | null): string | null {
     if (!url) return null;
 
@@ -24,7 +22,6 @@ export class UserController {
     }
   }
 
-  // ✅ Helper function to generate signed URL
   private static async getSignedUrl(
     path: string | null,
     expiresIn: number = 3600
@@ -37,18 +34,17 @@ export class UserController {
         .createSignedUrl(path, expiresIn);
 
       if (error) {
-        console.error(`❌ Failed to create signed URL for ${path}:`, error);
+        console.error(`Failed to create signed URL for ${path}:`, error);
         return null;
       }
 
       return data.signedUrl;
     } catch (error) {
-      console.error('❌ Error creating signed URL:', error);
+      console.error('Error creating signed URL:', error);
       return null;
     }
   }
 
-  // ✅ Helper function to transform user data with signed URLs
   private static async transformUserWithSignedUrls(user: any): Promise<any> {
     const photoPath = UserController.extractStoragePath(user.photo_url);
     const aadhaarPath = UserController.extractStoragePath(user.aadhaar_url);
@@ -73,48 +69,32 @@ export class UserController {
       district: user.district || null,
       village: user.village || null,
       email: user.email || null,
-
-      // ✅ Personal Details
       dob: user.dob || null,
       date_of_birth: user.dob || null,
       gender: user.gender || null,
-
-      // ✅ Document URLs
       photo_url: photoSignedUrl,
       photourl: photoSignedUrl,
       aadhaar_url: aadhaarSignedUrl,
       aadhaarurl: aadhaarSignedUrl,
       pan_url: panSignedUrl,
       panurl: panSignedUrl,
-
-      // ✅ Verification Info
       is_verified: user.is_verified || false,
       verification_status: user.verification_status || 'pending',
       verified_by: user.verified_by,
       verified_at: user.verified_at,
       verification_notes: user.verification_notes,
-
-      // ✅ Agreement
       agreement_accepted: user.agreement_accepted || false,
       agreement_accepted_at: user.agreement_accepted_at,
-
-      // ✅ Timestamps
       created_at: user.created_at,
       createdat: user.created_at,
       updated_at: user.updated_at,
       last_login_at: user.last_login_at || null,
-
-      // ✅ Vibhag Info (for members)
       vibhag_id: user.vibhag_id || null,
       vibhag_name: user.vibhag_name || null,
       leader_id: user.leader_id || null,
       leader_name: user.leader_name || null,
     };
   }
-
-  // ========================================
-  // PROFILE ENDPOINTS (ALL USER TYPES)
-  // ========================================
 
   static async getProfile(req: Request, res: Response): Promise<void> {
     try {
@@ -125,28 +105,99 @@ export class UserController {
         return;
       }
 
-      console.log('📱 Fetching profile for user:', authReq.user.userId);
+      const requestedUserId = (req.query.user_id || req.query.userId) as string | undefined;
+      const authenticatedUserId = authReq.user.userId;
+      const targetUserId = requestedUserId || authenticatedUserId;
+
+      // Authorization check for cross-user access
+      if (requestedUserId && requestedUserId !== authenticatedUserId) {
+        const { data: authUser, error: authError } = await supabase
+          .from('users')
+          .select('registration_type, vibhag_id')
+          .eq('id', authenticatedUserId)
+          .single();
+
+        if (authError || !authUser) {
+          ApiResponse.error(res, 'Unauthorized', 401);
+          return;
+        }
+
+        if (authUser.registration_type !== 'leader') {
+          ApiResponse.error(res, 'Unauthorized: Only leaders can view other profiles', 403);
+          return;
+        }
+
+        const { data: targetUser, error: targetError } = await supabase
+          .from('users')
+          .select('vibhag_id')
+          .eq('id', targetUserId)
+          .single();
+
+        if (targetError || !targetUser) {
+          ApiResponse.error(res, 'User not found', 404);
+          return;
+        }
+
+        if (targetUser.vibhag_id !== authUser.vibhag_id) {
+          ApiResponse.error(res, 'Unauthorized: Can only view members in your vibhag', 403);
+          return;
+        }
+      }
 
       const { data: user, error } = await supabase
         .from('users')
         .select('*')
-        .eq('id', authReq.user.userId)
+        .eq('id', targetUserId)
         .is('deleted_at', null)
         .single();
 
-      if (error || !user) {
-        console.log('❌ User not found:', authReq.user.userId);
+      if (error) {
+        ApiResponse.error(res, `Database error: ${error.message}`, 500);
+        return;
+      }
+
+      if (!user) {
         ApiResponse.error(res, 'User not found', 404);
         return;
       }
 
-      console.log('✅ Profile fetched successfully');
+      let vibhagData = null;
+      if (user.vibhag_id) {
+        const { data: vibhag } = await supabase
+          .from('vibhags')
+          .select('id, vibhag_name, district')
+          .eq('id', user.vibhag_id)
+          .single();
+
+        vibhagData = vibhag;
+      }
+
+      let leaderData = null;
+      if (user.leader_id) {
+        const { data: leader } = await supabase
+          .from('users')
+          .select('id, full_name, phone')
+          .eq('id', user.leader_id)
+          .single();
+
+        leaderData = leader;
+      }
 
       const profileData = await UserController.transformUserWithSignedUrls(user);
 
+      if (vibhagData) {
+        profileData.vibhag_name = vibhagData.vibhag_name;
+        profileData.vibhag_district = vibhagData.district;
+      }
+
+      if (leaderData) {
+        profileData.leader_name = leaderData.full_name;
+        profileData.leader_phone = leaderData.phone;
+      }
+
       ApiResponse.success(res, profileData, 'Profile fetched successfully');
     } catch (error: any) {
-      console.error('❌ Profile fetch error:', error);
+      console.error('Profile fetch error:', error);
       ApiResponse.error(res, `Failed to fetch profile: ${error.message}`, 500);
     }
   }
@@ -174,51 +225,33 @@ export class UserController {
         photoUrl,
       } = req.body;
 
-      console.log('══════════════════════════════════════');
-      console.log('📤 UPDATING USER PROFILE');
-      console.log('══════════════════════════════════════');
-      console.log('👤 User ID:', authReq.user.userId);
-      console.log('📝 Request body:', JSON.stringify(req.body, null, 2));
-
       const updateData: any = { updated_at: new Date().toISOString() };
 
-      // ✅ Handle all possible field names (camelCase and snake_case)
+      // Handle both camelCase and snake_case field names
       if (full_name || fullName) {
         updateData.full_name = full_name || fullName;
-        console.log('✅ Updating full_name:', updateData.full_name);
       }
       if (address !== undefined) {
         updateData.address = address;
-        console.log('✅ Updating address:', address);
       }
       if (district !== undefined) {
         updateData.district = district;
-        console.log('✅ Updating district:', district);
       }
       if (village !== undefined) {
         updateData.village = village;
-        console.log('✅ Updating village:', village);
       }
       if (email !== undefined) {
         updateData.email = email;
-        console.log('✅ Updating email:', email);
       }
       if (dob || date_of_birth) {
         updateData.dob = dob || date_of_birth;
-        console.log('✅ Updating dob:', updateData.dob);
       }
       if (gender !== undefined) {
         updateData.gender = gender;
-        console.log('✅ Updating gender:', gender);
       }
       if (photo_url || photoUrl) {
         updateData.photo_url = photo_url || photoUrl;
-        console.log('✅ Updating photo_url:', updateData.photo_url);
       }
-
-      console.log('───────────────────────────────────────');
-      console.log('💾 Final update data:', JSON.stringify(updateData, null, 2));
-      console.log('───────────────────────────────────────');
 
       const { data: updatedUser, error } = await supabase
         .from('users')
@@ -228,30 +261,21 @@ export class UserController {
         .single();
 
       if (error) {
-        console.error('❌ Database update error:', error);
+        console.error('Database update error:', error);
         ApiResponse.error(res, `Failed to update profile: ${error.message}`, 500);
         return;
       }
 
       if (!updatedUser) {
-        console.error('❌ User not found after update');
         ApiResponse.error(res, 'User not found', 404);
         return;
       }
-
-      console.log('══════════════════════════════════════');
-      console.log('✅ PROFILE UPDATED SUCCESSFULLY');
-      console.log('══════════════════════════════════════');
 
       const profileData = await UserController.transformUserWithSignedUrls(updatedUser);
 
       ApiResponse.success(res, profileData, 'Profile updated successfully');
     } catch (error: any) {
-      console.error('══════════════════════════════════════');
-      console.error('❌ PROFILE UPDATE ERROR');
-      console.error('══════════════════════════════════════');
-      console.error('Error:', error);
-      console.error('Stack:', error.stack);
+      console.error('Profile update error:', error);
       ApiResponse.error(res, `Failed to update profile: ${error.message}`, 500);
     }
   }
@@ -273,9 +297,6 @@ export class UserController {
         return;
       }
 
-      console.log('📸 Updating profile photo for user:', authReq.user.userId);
-      console.log('📸 New photo URL:', imageUrl);
-
       const { data: updatedUser, error } = await supabase
         .from('users')
         .update({
@@ -287,11 +308,9 @@ export class UserController {
         .single();
 
       if (error) {
-        console.error('❌ Update photo error:', error);
+        console.error('Update photo error:', error);
         throw error;
       }
-
-      console.log('✅ Profile photo updated successfully');
 
       const photoPath = UserController.extractStoragePath(updatedUser.photo_url);
       const photoSignedUrl = await UserController.getSignedUrl(photoPath, 3600);
@@ -305,7 +324,7 @@ export class UserController {
 
       ApiResponse.success(res, profileData, 'Profile photo updated successfully');
     } catch (error: any) {
-      console.error('❌ Profile photo update error:', error);
+      console.error('Profile photo update error:', error);
       ApiResponse.error(res, `Failed to update profile photo: ${error.message}`, 500);
     }
   }
@@ -320,8 +339,6 @@ export class UserController {
       }
 
       const { current_pin, new_pin } = req.body;
-
-      console.log('🔐 Changing PIN for user:', authReq.user.userId);
 
       const { data: user, error: fetchError } = await supabase
         .from('users')
@@ -349,11 +366,9 @@ export class UserController {
 
       if (updateError) throw updateError;
 
-      console.log('✅ PIN changed successfully');
-
       ApiResponse.success(res, null, 'PIN changed successfully');
     } catch (error: any) {
-      console.error('❌ PIN change error:', error);
+      console.error('PIN change error:', error);
       ApiResponse.error(res, `Failed to change PIN: ${error.message}`, 500);
     }
   }
@@ -367,8 +382,6 @@ export class UserController {
         return;
       }
 
-      console.log('🗑️ Soft deleting account for user:', authReq.user.userId);
-
       const { error } = await supabase
         .from('users')
         .update({
@@ -381,18 +394,12 @@ export class UserController {
 
       if (error) throw error;
 
-      console.log('✅ Account deleted successfully');
-
       ApiResponse.success(res, null, 'Account deleted successfully');
     } catch (error: any) {
-      console.error('❌ Account deletion error:', error);
+      console.error('Account deletion error:', error);
       ApiResponse.error(res, `Failed to delete account: ${error.message}`, 500);
     }
   }
-
-  // ========================================
-  // VERIFICATION ENDPOINTS (LEADER ONLY)
-  // ========================================
 
   static async getPendingMembers(req: Request, res: Response): Promise<void> {
     try {
@@ -408,8 +415,6 @@ export class UserController {
       const limit = parseInt(req.query.limit as string) || 50;
       const offset = (page - 1) * limit;
 
-      console.log('👥 Fetching pending members for leader:', leaderId);
-
       const { data: leader, error: leaderError } = await supabase
         .from('users')
         .select('district, village, registration_type')
@@ -420,7 +425,6 @@ export class UserController {
         .single();
 
       if (leaderError || !leader) {
-        console.log('❌ Leader not found or unauthorized');
         ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
         return;
       }
@@ -457,8 +461,6 @@ export class UserController {
 
       if (error) throw error;
 
-      console.log(`✅ Found ${members?.length || 0} pending members`);
-
       const transformedMembers = await Promise.all(
         (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
       );
@@ -478,7 +480,7 @@ export class UserController {
         'Pending members fetched successfully'
       );
     } catch (error: any) {
-      console.error('❌ Get pending members error:', error);
+      console.error('Get pending members error:', error);
       ApiResponse.error(res, `Failed to fetch pending members: ${error.message}`, 500);
     }
   }
@@ -501,8 +503,6 @@ export class UserController {
         return;
       }
 
-      console.log('✅ Approving member:', memberIdToApprove, 'by leader:', leaderId);
-
       const { data: leader, error: leaderError } = await supabase
         .from('users')
         .select('registration_type, district, village, full_name')
@@ -513,7 +513,6 @@ export class UserController {
         .single();
 
       if (leaderError || !leader) {
-        console.log('❌ Invalid leader or not authorized');
         ApiResponse.error(res, 'Only Leaders can approve members', 403);
         return;
       }
@@ -530,12 +529,9 @@ export class UserController {
         .single();
 
       if (memberError || !member) {
-        console.log('❌ Member not found or not eligible for verification');
         ApiResponse.error(res, 'Member not found or not eligible for verification', 404);
         return;
       }
-
-      console.log('✅ Member found:', member.full_name, '-', member.registration_type);
 
       const { data: updatedMember, error: updateError } = await supabase
         .from('users')
@@ -552,11 +548,9 @@ export class UserController {
         .single();
 
       if (updateError) {
-        console.error('❌ Error updating member:', updateError);
+        console.error('Error updating member:', updateError);
         throw updateError;
       }
-
-      console.log('✅ Member approved successfully:', updatedMember.full_name);
 
       const transformedMember = await UserController.transformUserWithSignedUrls(updatedMember);
 
@@ -568,7 +562,7 @@ export class UserController {
         'Member approved successfully'
       );
     } catch (error: any) {
-      console.error('❌ Approve member error:', error);
+      console.error('Approve member error:', error);
       ApiResponse.error(res, `Failed to approve member: ${error.message}`, 500);
     }
   }
@@ -602,9 +596,6 @@ export class UserController {
         return;
       }
 
-      console.log('❌ Rejecting member:', memberIdToReject, 'by leader:', leaderId);
-      console.log('Reason:', rejectionReasonText);
-
       const { data: leader, error: leaderError } = await supabase
         .from('users')
         .select('registration_type, district, village, full_name')
@@ -615,7 +606,6 @@ export class UserController {
         .single();
 
       if (leaderError || !leader) {
-        console.log('❌ Invalid leader or not authorized');
         ApiResponse.error(res, 'Only Leaders can reject members', 403);
         return;
       }
@@ -631,12 +621,9 @@ export class UserController {
         .single();
 
       if (memberError || !member) {
-        console.log('❌ Member not found or not eligible');
         ApiResponse.error(res, 'Member not found or not eligible', 404);
         return;
       }
-
-      console.log('✅ Member found:', member.full_name, '-', member.registration_type);
 
       const { data: updatedMember, error: updateError } = await supabase
         .from('users')
@@ -653,11 +640,9 @@ export class UserController {
         .single();
 
       if (updateError) {
-        console.error('❌ Error updating member:', updateError);
+        console.error('Error updating member:', updateError);
         throw updateError;
       }
-
-      console.log('✅ Member rejected successfully:', updatedMember.full_name);
 
       const transformedMember = await UserController.transformUserWithSignedUrls(updatedMember);
 
@@ -669,7 +654,7 @@ export class UserController {
         'Member rejected successfully'
       );
     } catch (error: any) {
-      console.error('❌ Reject member error:', error);
+      console.error('Reject member error:', error);
       ApiResponse.error(res, `Failed to reject member: ${error.message}`, 500);
     }
   }
@@ -685,8 +670,6 @@ export class UserController {
 
       const leaderId = authReq.user.userId;
 
-      console.log('📊 Fetching verification stats for leader:', leaderId);
-
       const { data: leader, error: leaderError } = await supabase
         .from('users')
         .select('district, village, registration_type')
@@ -696,7 +679,6 @@ export class UserController {
         .single();
 
       if (leaderError || !leader) {
-        console.log('❌ Leader not found or not authorized');
         ApiResponse.error(res, 'Only Leaders can access statistics', 403);
         return;
       }
@@ -728,8 +710,6 @@ export class UserController {
         .eq('verification_status', 'rejected')
         .is('deleted_at', null);
 
-      console.log('✅ Stats fetched:', { pending, approved, rejected });
-
       ApiResponse.success(
         res,
         {
@@ -743,7 +723,7 @@ export class UserController {
         'Statistics fetched successfully'
       );
     } catch (error: any) {
-      console.error('❌ Get stats error:', error);
+      console.error('Get stats error:', error);
       ApiResponse.error(res, `Failed to fetch statistics: ${error.message}`, 500);
     }
   }
@@ -761,8 +741,6 @@ export class UserController {
       const page = parseInt(req.query.page as string) || 1;
       const limit = parseInt(req.query.limit as string) || 50;
       const offset = (page - 1) * limit;
-
-      console.log('✅ Fetching verified members for leader:', leaderId);
 
       const { data: leader, error: leaderError } = await supabase
         .from('users')
@@ -809,8 +787,6 @@ export class UserController {
 
       if (error) throw error;
 
-      console.log(`✅ Found ${members?.length || 0} verified members`);
-
       const transformedMembers = await Promise.all(
         (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
       );
@@ -830,7 +806,7 @@ export class UserController {
         'Verified members fetched successfully'
       );
     } catch (error: any) {
-      console.error('❌ Get verified members error:', error);
+      console.error('Get verified members error:', error);
       ApiResponse.error(res, `Failed to fetch verified members: ${error.message}`, 500);
     }
   }
@@ -845,8 +821,6 @@ export class UserController {
       }
 
       const leaderId = authReq.user.userId;
-
-      console.log('❌ Fetching rejected members for leader:', leaderId);
 
       const { data: leader, error: leaderError } = await supabase
         .from('users')
@@ -873,8 +847,6 @@ export class UserController {
 
       if (error) throw error;
 
-      console.log(`✅ Found ${members?.length || 0} rejected members`);
-
       const transformedMembers = await Promise.all(
         (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
       );
@@ -888,7 +860,7 @@ export class UserController {
         'Rejected members fetched successfully'
       );
     } catch (error: any) {
-      console.error('❌ Get rejected members error:', error);
+      console.error('Get rejected members error:', error);
       ApiResponse.error(res, `Failed to fetch rejected members: ${error.message}`, 500);
     }
   }

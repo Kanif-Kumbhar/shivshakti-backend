@@ -10,8 +10,10 @@ import { DatabaseConfig } from './config/database.config';
 import authRoutes from './routes/auth.routes';
 import userRoutes from './routes/v1/user.routes';
 import vibhagRoutes from './routes/vibhag.routes';
-import { logger } from './utils/logger.util';
 import workLocationRoutes from './routes/v1/workLocation.routes';
+import shiftRoutes from './routes/v1/shift.routes';
+import attendanceRoutes from './routes/v1/attendance.routes'; // ✅ Add this
+import { logger } from './utils/logger.util';
 
 const app: Application = express();
 
@@ -93,6 +95,8 @@ app.use('/api/auth', authRoutes);
 app.use('/api/v1/user', userRoutes);
 app.use('/api/vibhag', vibhagRoutes);
 app.use('/api/v1/work-location', workLocationRoutes);
+app.use('/api/v1/shifts', shiftRoutes);
+app.use('/api/v1/attendance', attendanceRoutes); // ✅ Add this
 
 // ✅ Development route logging
 if (CONFIG.NODE_ENV === 'development') {
@@ -139,6 +143,21 @@ if (CONFIG.NODE_ENV === 'development') {
   console.log('\n🏘️  Vibhag Routes (/api/vibhag):');
   console.log('-'.repeat(50));
   printRoutes('/api/vibhag', vibhagRoutes.stack);
+
+  // Print work location routes
+  console.log('\n📍 Work Location Routes (/api/v1/work-location):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/v1/work-location', workLocationRoutes.stack);
+
+  // Print shift routes
+  console.log('\n⏰ Shift Routes (/api/v1/shifts):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/v1/shifts', shiftRoutes.stack);
+
+  // ✅ Print attendance routes
+  console.log('\n✅ Attendance Routes (/api/v1/attendance):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/v1/attendance', attendanceRoutes.stack);
 
   console.log('\n' + '='.repeat(50) + '\n');
 }

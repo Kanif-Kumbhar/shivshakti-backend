@@ -1,3 +1,4 @@
+import { Request } from 'express';
 import { RegistrationType } from './user.types';
 
 export interface ISendOTPRequest {
@@ -37,8 +38,14 @@ export interface IAuthResponse {
 export interface IJWTPayload {
   userId: string;
   phone: string;
+  role?: string;
 }
 
 export interface IRefreshTokenPayload {
   userId: string;
+}
+
+// Reusable AuthRequest for all controllers
+export interface AuthRequest extends Request {
+  user?: IJWTPayload;
 }
