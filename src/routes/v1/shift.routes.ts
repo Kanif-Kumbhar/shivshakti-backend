@@ -9,71 +9,75 @@ const router = Router();
 router.use(AuthMiddleware.authenticate);
 
 // ========================================
-// SHIFT TEMPLATE ROUTES (LEADER ONLY)
+// WORK ASSIGNMENT ROUTES (FIXED OFFICE HOURS)
 // ========================================
 
-router.get(
-  '/templates',
-  AuthMiddleware.requireRole('leader'),
-  ValidatorMiddleware.validate([
-    query('vibhag_id').optional().isUUID(),
-    query('vibhagId').optional().isUUID(),
-  ]),
-  ShiftController.getShiftTemplates
-);
-
+// Assign work location to user
 router.post(
-  '/templates',
-  AuthMiddleware.requireRole('leader'),
-  ValidatorMiddleware.validate([
-    body('vibhag_id').optional().isUUID(),
-    body('vibhagId').optional().isUUID(),
-    body('shift_name').optional().isString().trim().notEmpty(),
-    body('shiftName').optional().isString().trim().notEmpty(),
-    body('shift_code').optional().isString().trim().notEmpty(),
-    body('shiftCode').optional().isString().trim().notEmpty(),
-    body('start_time')
-      .optional()
-      .matches(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/),
-    body('startTime')
-      .optional()
-      .matches(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/),
-    body('end_time')
-      .optional()
-      .matches(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/),
-    body('endTime')
-      .optional()
-      .matches(/^([0-1]?[0-9]|2[0-3]):[0-5][0-9]$/),
-    body('grace_period_minutes').optional().isInt({ min: 0, max: 60 }),
-    body('gracePeriodMinutes').optional().isInt({ min: 0, max: 60 }),
-  ]),
-  ShiftController.createShiftTemplate
-);
-
-// ========================================
-// SHIFT ASSIGNMENT ROUTES
-// ========================================
-
-router.post(
-  '/assign',
+  '/work-assignments',
   AuthMiddleware.requireRole('leader'),
   ValidatorMiddleware.validate([
     body('user_id').optional().isUUID(),
     body('userId').optional().isUUID(),
-    body('shift_template_id').optional().isUUID(),
-    body('shiftTemplateId').optional().isUUID(),
     body('work_location_id').optional().isUUID(),
     body('workLocationId').optional().isUUID(),
     body('effective_from').optional().isISO8601(),
     body('effectiveFrom').optional().isISO8601(),
     body('effective_until').optional().isISO8601(),
     body('effectiveUntil').optional().isISO8601(),
+    body('notes').optional().isString().trim(),
   ]),
-  ShiftController.assignShift
+  ShiftController.assignWorkLocation
 );
 
+// Get specific user's work assignment
+router.get(
+  '/work-assignments/user/:userId',
+  ValidatorMiddleware.validate([param('userId').isUUID()]),
+  ShiftController.getUserWorkAssignment
+);
+
+// Get all work assignments for a vibhag
+router.get(
+  '/work-assignments/vibhag/:vibhagId',
+  AuthMiddleware.requireRole('leader'),
+  ValidatorMiddleware.validate([param('vibhagId').isUUID()]),
+  ShiftController.getVibhagWorkAssignments
+);
+
+// Update work assignment
+router.put(
+  '/work-assignments/:assignmentId',
+  AuthMiddleware.requireRole('leader'),
+  ValidatorMiddleware.validate([
+    param('assignmentId').isUUID(),
+    body('work_location_id').optional().isUUID(),
+    body('workLocationId').optional().isUUID(),
+    body('effective_from').optional().isISO8601(),
+    body('effectiveFrom').optional().isISO8601(),
+    body('effective_until').optional().isISO8601(),
+    body('effectiveUntil').optional().isISO8601(),
+    body('notes').optional().isString().trim(),
+  ]),
+  ShiftController.updateWorkAssignment
+);
+
+// Delete work assignment
+router.delete(
+  '/work-assignments/:assignmentId',
+  AuthMiddleware.requireRole('leader'),
+  ValidatorMiddleware.validate([param('assignmentId').isUUID()]),
+  ShiftController.deleteWorkAssignment
+);
+
+// ========================================
+// MEMBER SHIFT ROUTES
+// ========================================
+
+// Get my current shift (for members)
 router.get('/my-shift', ShiftController.getMyShift);
 
+// Get team shifts (for leaders)
 router.get(
   '/team-shifts',
   AuthMiddleware.requireRole('leader'),
