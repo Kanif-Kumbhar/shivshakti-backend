@@ -610,6 +610,131 @@ export class AttendanceController {
   }
 
   /**
+   * Get yearly summary (all 12 months aggregated)
+   * GET /api/v1/attendance/yearly-summary?user_id=xxx&year=2026
+   */
+  static async getYearlySummary(req: AuthRequest, res: Response): Promise<void> {
+    try {
+      const { user_id, userId, year } = req.query;
+      const finalUserId = (user_id || userId || req.user!.userId) as string;
+      const targetYear = year ? parseInt(year as string) : moment.tz(TIMEZONE).year();
+      const currentMonth = moment.tz(TIMEZONE).month() + 1; // 1-12
+      const currentYear = moment.tz(TIMEZONE).year();
+
+      // Only fetch data for months that have passed if it's the current year
+      const maxMonth = targetYear === currentYear ? currentMonth : 12;
+
+      // Fetch all monthly summaries for completed months only
+      const { data: monthlySummaries, error } = await supabase
+        .from('attendance_monthly_summary')
+        .select('*')
+        .eq('user_id', finalUserId)
+        .eq('year', targetYear)
+        .lte('month', maxMonth)
+        .order('month', { ascending: true });
+
+      if (error) throw error;
+
+      // Calculate yearly aggregates
+      const totalMonthsWithData = monthlySummaries?.length || 0;
+
+      if (totalMonthsWithData === 0) {
+        ApiResponse.success(
+          res,
+          {
+            year: targetYear,
+            total_months_with_data: 0,
+            total_present_days: 0,
+            total_absent_days: 0,
+            total_late_days: 0,
+            total_half_days: 0,
+            total_working_hours: 0,
+            total_overtime_hours: 0,
+            average_attendance: 0,
+            average_punctuality: 0,
+            monthly_trends: [],
+          },
+          'No attendance data for this year'
+        );
+        return;
+      }
+
+      const yearlyStats = monthlySummaries.reduce(
+        (acc, month) => {
+          acc.total_present_days += month.days_present || 0;
+          acc.total_absent_days += month.days_absent || 0;
+          acc.total_late_days += month.days_late || 0;
+          acc.total_half_days += month.days_half_day || 0;
+          acc.total_working_minutes += month.total_working_minutes || 0;
+          acc.total_overtime_minutes += month.total_overtime_minutes || 0;
+          acc.sum_attendance_percentage += month.attendance_percentage || 0;
+          acc.sum_punctuality_percentage += month.punctuality_percentage || 0;
+          return acc;
+        },
+        {
+          total_present_days: 0,
+          total_absent_days: 0,
+          total_late_days: 0,
+          total_half_days: 0,
+          total_working_minutes: 0,
+          total_overtime_minutes: 0,
+          sum_attendance_percentage: 0,
+          sum_punctuality_percentage: 0,
+        }
+      );
+
+      const monthNames = [
+        'Jan',
+        'Feb',
+        'Mar',
+        'Apr',
+        'May',
+        'Jun',
+        'Jul',
+        'Aug',
+        'Sep',
+        'Oct',
+        'Nov',
+        'Dec',
+      ];
+
+      // Build monthly trends (only for completed months)
+      const monthlyTrends = monthlySummaries.map((month) => ({
+        month: monthNames[month.month - 1],
+        month_number: month.month,
+        attendance: parseFloat((month.attendance_percentage || 0).toFixed(1)),
+        punctuality: parseFloat((month.punctuality_percentage || 0).toFixed(1)),
+        present_days: month.days_present || 0,
+        absent_days: month.days_absent || 0,
+        late_days: month.days_late || 0,
+      }));
+
+      const result = {
+        year: targetYear,
+        total_months_with_data: totalMonthsWithData,
+        total_present_days: yearlyStats.total_present_days,
+        total_absent_days: yearlyStats.total_absent_days,
+        total_late_days: yearlyStats.total_late_days,
+        total_half_days: yearlyStats.total_half_days,
+        total_working_hours: Math.round(yearlyStats.total_working_minutes / 60),
+        total_overtime_hours: Math.round(yearlyStats.total_overtime_minutes / 60),
+        average_attendance: parseFloat(
+          (yearlyStats.sum_attendance_percentage / totalMonthsWithData).toFixed(1)
+        ),
+        average_punctuality: parseFloat(
+          (yearlyStats.sum_punctuality_percentage / totalMonthsWithData).toFixed(1)
+        ),
+        monthly_trends: monthlyTrends,
+      };
+
+      ApiResponse.success(res, result, 'Yearly summary fetched successfully');
+    } catch (error: any) {
+      logger.error('Get yearly summary error', { error: error.message });
+      ApiResponse.error(res, `Failed to fetch yearly summary: ${error.message}`, 500);
+    }
+  }
+
+  /**
    * Get attendance statistics
    * GET /api/v1/attendance/stats?vibhag_id=xxx&year=2026&month=1
    */
