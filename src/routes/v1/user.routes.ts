@@ -27,8 +27,8 @@ router.put(
     body('dob').optional().isISO8601().withMessage('Invalid date format'),
     body('date_of_birth').optional().isISO8601().withMessage('Invalid date format'),
     body('gender').optional().isIn(['male', 'female', 'other']).withMessage('Invalid gender'),
-    body('photo_url').optional().isString(), // ✅ Add photo_url validation
-    body('photoUrl').optional().isString(), // ✅ Add photoUrl validation
+    body('photo_url').optional().isString(),
+    body('photoUrl').optional().isString(),
   ]),
   UserController.updateProfile
 );
@@ -52,6 +52,19 @@ router.post(
 );
 
 router.delete('/profile', UserController.deleteAccount);
+
+// ========================================
+// GROUP/VIBHAG ROUTES (NEW) 🆕
+// ========================================
+
+// Get user's group information
+router.get('/my-group', UserController.getMyGroup);
+
+// Get members in user's vibhag (sabhasadh can see their peers)
+router.get('/vibhag-members', UserController.getVibhagMembers);
+
+// Get specific user profile (for viewing other members)
+router.get('/member/:userId', UserController.getMemberProfile);
 
 // ========================================
 // VERIFICATION ROUTES (LEADER ONLY) 🔒

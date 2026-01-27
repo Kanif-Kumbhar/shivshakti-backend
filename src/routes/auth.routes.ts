@@ -9,7 +9,6 @@ import {
   loginLimiter,
   registrationLimiter,
 } from '../middleware/rateLimiter.middleware';
-import { Validators } from '../utils/validators.util';
 
 const router = Router();
 

@@ -96,6 +96,10 @@ export class UserController {
     };
   }
 
+  // ========================================
+  // PROFILE ROUTES
+  // ========================================
+
   static async getProfile(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -122,14 +126,9 @@ export class UserController {
           return;
         }
 
-        if (authUser.registration_type !== 'leader') {
-          ApiResponse.error(res, 'Unauthorized: Only leaders can view other profiles', 403);
-          return;
-        }
-
         const { data: targetUser, error: targetError } = await supabase
           .from('users')
-          .select('vibhag_id')
+          .select('vibhag_id, registration_type')
           .eq('id', targetUserId)
           .single();
 
@@ -138,7 +137,19 @@ export class UserController {
           return;
         }
 
-        if (targetUser.vibhag_id !== authUser.vibhag_id) {
+        // ✅ Allow if:
+        // 1. User is a leader, OR
+        // 2. Both users are in the same vibhag (can view each other)
+        const isLeader = authUser.registration_type === 'leader';
+        const sameVibhag = authUser.vibhag_id && authUser.vibhag_id === targetUser.vibhag_id;
+
+        if (!isLeader && !sameVibhag) {
+          ApiResponse.error(res, 'Unauthorized: Can only view profiles in your group', 403);
+          return;
+        }
+
+        // If leader, check if target is in their vibhag
+        if (isLeader && targetUser.vibhag_id !== authUser.vibhag_id) {
           ApiResponse.error(res, 'Unauthorized: Can only view members in your vibhag', 403);
           return;
         }
@@ -176,7 +187,7 @@ export class UserController {
       if (user.leader_id) {
         const { data: leader } = await supabase
           .from('users')
-          .select('id, full_name, phone')
+          .select('id, full_name, phone, photo_url')
           .eq('id', user.leader_id)
           .single();
 
@@ -193,6 +204,12 @@ export class UserController {
       if (leaderData) {
         profileData.leader_name = leaderData.full_name;
         profileData.leader_phone = leaderData.phone;
+
+        // Add leader photo URL
+        const leaderPhotoPath = UserController.extractStoragePath(leaderData.photo_url);
+        const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath, 3600);
+        profileData.leader_photo_url = leaderPhotoUrl;
+        profileData.leaderPhotoUrl = leaderPhotoUrl;
       }
 
       ApiResponse.success(res, profileData, 'Profile fetched successfully');
@@ -400,6 +417,272 @@ export class UserController {
       ApiResponse.error(res, `Failed to delete account: ${error.message}`, 500);
     }
   }
+
+  // ========================================
+  // GROUP/VIBHAG ROUTES (NEW) 🆕
+  // ========================================
+
+  /**
+   * Get user's group information
+   * GET /api/v1/user/my-group
+   */
+  static async getMyGroup(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const userId = authReq.user.userId;
+
+      // Get user with vibhag info
+      const { data: user, error: userError } = await supabase
+        .from('users')
+        .select('id, vibhag_id, leader_id')
+        .eq('id', userId)
+        .is('deleted_at', null)
+        .single();
+
+      if (userError || !user) {
+        ApiResponse.error(res, 'User not found', 404);
+        return;
+      }
+
+      if (!user.vibhag_id) {
+        ApiResponse.error(res, 'No group assigned', 404);
+        return;
+      }
+
+      // Get vibhag details
+      const { data: vibhag, error: vibhagError } = await supabase
+        .from('vibhags')
+        .select('id, vibhag_name, description, created_at')
+        .eq('id', user.vibhag_id)
+        .single();
+
+      if (vibhagError || !vibhag) {
+        ApiResponse.error(res, 'Group not found', 404);
+        return;
+      }
+
+      // Get member count
+      const { count: memberCount } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .eq('vibhag_id', user.vibhag_id)
+        .eq('is_verified', true)
+        .is('deleted_at', null);
+
+      // Get leader info
+      let leaderData = {
+        id: null,
+        name: 'Group Leader',
+        phone: '',
+        photo_url: null,
+      };
+
+      if (user.leader_id) {
+        const { data: leader } = await supabase
+          .from('users')
+          .select('id, full_name, phone, photo_url')
+          .eq('id', user.leader_id)
+          .single();
+
+        if (leader) {
+          const leaderPhotoPath = UserController.extractStoragePath(leader.photo_url);
+          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath, 3600);
+
+          leaderData = {
+            id: leader.id,
+            name: leader.full_name || 'Group Leader',
+            phone: leader.phone || '',
+            photo_url: leaderPhotoUrl,
+          };
+        }
+      }
+
+      const groupData = {
+        id: vibhag.id,
+        group_name: vibhag.vibhag_name || 'My Group',
+        groupName: vibhag.vibhag_name || 'My Group',
+        description: vibhag.description,
+        group_leader: leaderData.name,
+        groupLeader: leaderData.name,
+        leader_id: leaderData.id,
+        leaderId: leaderData.id,
+        leader_phone: leaderData.phone,
+        leaderPhone: leaderData.phone,
+        leader_photo_url: leaderData.photo_url,
+        leaderPhotoUrl: leaderData.photo_url,
+        total_members: memberCount || 0,
+        totalMembers: memberCount || 0,
+        max_members: 200,
+        maxMembers: 200,
+        established: vibhag.created_at,
+        created_at: vibhag.created_at,
+        createdAt: vibhag.created_at,
+      };
+
+      ApiResponse.success(res, groupData, 'Group information fetched successfully');
+    } catch (error: any) {
+      console.error('Get my group error:', error);
+      ApiResponse.error(res, `Failed to fetch group information: ${error.message}`, 500);
+    }
+  }
+
+  /**
+   * Get members in user's vibhag
+   * GET /api/v1/user/vibhag-members?vibhag_id=xxx
+   */
+  static async getVibhagMembers(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const userId = authReq.user.userId;
+      const { vibhag_id } = req.query;
+
+      // If no vibhag_id provided, get user's vibhag
+      let targetVibhagId = vibhag_id as string;
+
+      if (!targetVibhagId) {
+        const { data: user, error: userError } = await supabase
+          .from('users')
+          .select('vibhag_id')
+          .eq('id', userId)
+          .single();
+
+        if (userError || !user || !user.vibhag_id) {
+          ApiResponse.error(res, 'No group assigned', 404);
+          return;
+        }
+
+        targetVibhagId = user.vibhag_id;
+      }
+
+      // Get all members in the vibhag (exclude current user)
+      const { data: members, error } = await supabase
+        .from('users')
+        .select('id, full_name, phone, photo_url, registration_type, created_at')
+        .eq('vibhag_id', targetVibhagId)
+        .eq('is_verified', true)
+        .neq('id', userId)
+        .is('deleted_at', null)
+        .order('full_name', { ascending: true });
+
+      if (error) {
+        console.error('Get members error:', error);
+        throw error;
+      }
+
+      // Transform members with signed URLs
+      const transformedMembers = await Promise.all(
+        (members || []).map(async (member) => {
+          const photoPath = UserController.extractStoragePath(member.photo_url);
+          const photoUrl = await UserController.getSignedUrl(photoPath, 3600);
+
+          return {
+            id: member.id,
+            name: member.full_name,
+            phone: member.phone,
+            photo_url: photoUrl,
+            photoUrl: photoUrl,
+            role: member.registration_type,
+            joined_date: member.created_at,
+            joinedDate: member.created_at,
+          };
+        })
+      );
+
+      ApiResponse.success(res, transformedMembers, 'Members fetched successfully');
+    } catch (error: any) {
+      console.error('Get vibhag members error:', error);
+      ApiResponse.error(res, `Failed to fetch members: ${error.message}`, 500);
+    }
+  }
+
+  /**
+   * Get specific member profile
+   * GET /api/v1/user/member/:userId
+   */
+  static async getMemberProfile(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const { userId } = req.params;
+      const requestingUserId = authReq.user.userId;
+
+      // Get the member's profile
+      const { data: member, error: memberError } = await supabase
+        .from('users')
+        .select('*')
+        .eq('id', userId)
+        .is('deleted_at', null)
+        .single();
+
+      if (memberError || !member) {
+        ApiResponse.error(res, 'Member not found', 404);
+        return;
+      }
+
+      // Check if requesting user can view this profile (same vibhag or leader)
+      const { data: requestingUser, error: authError } = await supabase
+        .from('users')
+        .select('vibhag_id, registration_type')
+        .eq('id', requestingUserId)
+        .single();
+
+      if (authError || !requestingUser) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const canView =
+        requestingUser.registration_type === 'leader' ||
+        requestingUser.vibhag_id === member.vibhag_id;
+
+      if (!canView) {
+        ApiResponse.error(res, 'Access denied', 403);
+        return;
+      }
+
+      // Get vibhag name
+      let vibhagName = null;
+      if (member.vibhag_id) {
+        const { data: vibhag } = await supabase
+          .from('vibhags')
+          .select('vibhag_name')
+          .eq('id', member.vibhag_id)
+          .single();
+
+        vibhagName = vibhag?.vibhag_name;
+      }
+
+      const memberData = await UserController.transformUserWithSignedUrls(member);
+      memberData.vibhag_name = vibhagName;
+      memberData.vibhagName = vibhagName;
+
+      ApiResponse.success(res, memberData, 'Member profile fetched successfully');
+    } catch (error: any) {
+      console.error('Get member profile error:', error);
+      ApiResponse.error(res, `Failed to fetch member profile: ${error.message}`, 500);
+    }
+  }
+
+  // ========================================
+  // VERIFICATION ROUTES (LEADER ONLY) 🔒
+  // ========================================
 
   static async getPendingMembers(req: Request, res: Response): Promise<void> {
     try {

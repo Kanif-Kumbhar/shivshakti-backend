@@ -12,8 +12,10 @@ import userRoutes from './routes/v1/user.routes';
 import vibhagRoutes from './routes/vibhag.routes';
 import workLocationRoutes from './routes/v1/workLocation.routes';
 import shiftRoutes from './routes/v1/shift.routes';
-import attendanceRoutes from './routes/v1/attendance.routes'; // ✅ Add this
+import attendanceRoutes from './routes/v1/attendance.routes';
 import { logger } from './utils/logger.util';
+import enquiryRoutes from './routes/v1/enquiry.routes';
+import grievanceRoutes from './routes/v1/grievance.routes';
 
 const app: Application = express();
 
@@ -96,7 +98,9 @@ app.use('/api/v1/user', userRoutes);
 app.use('/api/vibhag', vibhagRoutes);
 app.use('/api/v1/work-location', workLocationRoutes);
 app.use('/api/v1/shifts', shiftRoutes);
-app.use('/api/v1/attendance', attendanceRoutes); // ✅ Add this
+app.use('/api/v1/attendance', attendanceRoutes);
+app.use('/api/v1/enquiries', enquiryRoutes);
+app.use('/api/v1/grievances', grievanceRoutes);
 
 // ✅ Development route logging
 if (CONFIG.NODE_ENV === 'development') {
@@ -158,6 +162,14 @@ if (CONFIG.NODE_ENV === 'development') {
   console.log('\n✅ Attendance Routes (/api/v1/attendance):');
   console.log('-'.repeat(50));
   printRoutes('/api/v1/attendance', attendanceRoutes.stack);
+
+  console.log('\n📋 Enquiry Routes (/api/v1/enquiries):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/v1/enquiries', enquiryRoutes.stack);
+
+  console.log('\n📋 Grievance Routes (/api/v1/grievances):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/v1/grievances', grievanceRoutes.stack);
 
   console.log('\n' + '='.repeat(50) + '\n');
 }
