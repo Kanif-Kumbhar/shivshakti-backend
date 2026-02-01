@@ -4,12 +4,12 @@ import { supabase } from '../config/supabase.config';
 import { JWTUtil } from '../utils/jwt.util';
 import * as crypto from 'crypto';
 import { Validators } from '../utils/validators.util';
+import { AuthService } from '../services/auth.service';
+
+type AuthType = 'email' | 'phone' | 'unknown';
 
 export class AuthController {
-  // Helper: Handle errors
   private static handleError(error: any, res: Response) {
-    console.error('Error:', error);
-
     const statusCode = error.statusCode || 500;
     const message = error.message || 'Internal server error';
 
@@ -20,11 +20,19 @@ export class AuthController {
     });
   }
 
-  // Send OTP (Firebase handles this on client side)
+  private static detectAuthType(firebase_uid: string): AuthType {
+    const isSupabaseUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(firebase_uid);
+    const isFirebaseUid = /^[a-zA-Z0-9]{28}$/.test(firebase_uid);
+
+    if (isSupabaseUuid) return 'email';
+    if (isFirebaseUid) return 'phone';
+    return 'unknown';
+  }
+
   static async sendOTP(req: Request, res: Response) {
     try {
       const { phone } = req.body;
-
       res.json({
         success: true,
         message: 'OTP will be sent via Firebase',
@@ -34,36 +42,26 @@ export class AuthController {
     }
   }
 
-  // Verify Firebase Token Only (DON'T save to DB)
   static async verifyFirebaseTokenOnly(req: Request, res: Response) {
     try {
       const { phone, id_token } = req.body;
-
-      // Verify Firebase ID token
       const decodedToken = await admin.auth().verifyIdToken(id_token);
       const firebaseUid = decodedToken.uid;
-
-      console.log('✅ Token verified. Firebase UID:', firebaseUid);
 
       res.json({
         success: true,
         message: 'Token verified successfully',
-        data: {
-          firebase_uid: firebaseUid,
-        },
+        data: { firebase_uid: firebaseUid },
       });
     } catch (error) {
-      console.error('❌ Token verification error:', error);
       AuthController.handleError(error, res);
     }
   }
 
-  // Check if Leader phone already exists
   static async checkLeaderPhone(req: Request, res: Response) {
     try {
       const { phone } = req.body;
 
-      // Check if phone exists in users table with registration_type = 'leader'
       const { data: existingUser, error } = await supabase
         .from('users')
         .select('id, phone, registration_type')
@@ -88,17 +86,14 @@ export class AuthController {
         },
       });
     } catch (error) {
-      console.error('❌ Check Leader phone error:', error);
       AuthController.handleError(error, res);
     }
   }
 
-  // Check if Sabhasadh exists in other app
   static async checkSabhasadhPhone(req: Request, res: Response) {
     try {
       const { phone } = req.body;
 
-      // Check if already registered in THIS app
       const { data: existingUser, error: checkError } = await supabase
         .from('users')
         .select('id, phone, registration_type')
@@ -112,7 +107,6 @@ export class AuthController {
       }
 
       if (existingUser) {
-        console.log('❌ Sabhasadh already registered in this app');
         return res.json({
           success: true,
           data: {
@@ -123,40 +117,251 @@ export class AuthController {
         });
       }
 
-      // TODO: Replace with actual API call to other app
-      // For now, returning mock data
-      const existsInOtherApp = false;
-
       res.json({
         success: true,
         data: {
-          exists: existsInOtherApp,
+          exists: false,
           already_registered: false,
-          user_data: existsInOtherApp
-            ? {
-                full_name: 'John Doe',
-                address: '123 Street',
-              }
-            : null,
+          user_data: null,
         },
       });
     } catch (error) {
-      console.error('❌ Check Sabhasadh phone error:', error);
       AuthController.handleError(error, res);
     }
   }
 
-  // 🆕 Register Leader with Vibhag Creation
+  static async registerChairman(req: Request, res: Response): Promise<void> {
+    try {
+      const {
+        full_name,
+        phone,
+        email,
+        district,
+        village,
+        address,
+        dob,
+        gender,
+        pin_hash,
+        encrypted_recovery_key,
+        recovery_key_salt,
+      } = req.body;
+
+      console.log('═══════════════════════════════════');
+      console.log('CHAIRMAN REGISTRATION REQUEST');
+      console.log('═══════════════════════════════════');
+      console.log('Full Name:', full_name);
+      console.log('Phone:', phone);
+      console.log('Email:', email);
+      console.log('District:', district);
+      console.log('Village:', village);
+      console.log('═══════════════════════════════════');
+
+      if (!full_name || !pin_hash) {
+        res.status(400).json({
+          success: false,
+          error: 'Full name and PIN are required',
+        });
+        return;
+      }
+
+      if (!phone && !email) {
+        res.status(400).json({
+          success: false,
+          error: 'Either phone or email is required',
+        });
+        return;
+      }
+
+      // Check if phone already exists
+      if (phone) {
+        const { data: existingPhone } = await supabase
+          .from('users')
+          .select('id')
+          .eq('phone', phone)
+          .is('deleted_at', null)
+          .single();
+
+        if (existingPhone) {
+          res.status(400).json({
+            success: false,
+            error: 'Phone number already registered',
+          });
+          return;
+        }
+      }
+
+      // Check if email already exists
+      if (email) {
+        const { data: existingEmail } = await supabase
+          .from('users')
+          .select('id')
+          .eq('email', email)
+          .is('deleted_at', null)
+          .single();
+
+        if (existingEmail) {
+          res.status(400).json({
+            success: false,
+            error: 'Email already registered',
+          });
+          return;
+        }
+      }
+
+      // Generate unique Firebase UID for chairman
+      const firebase_uid = `CHAIRMAN_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
+      // ✅ STEP 1: Insert chairman as pending (without verification)
+      const { data: newChairman, error: insertError } = await supabase
+        .from('users')
+        .insert({
+          firebase_uid,
+          full_name,
+          phone: phone || null,
+          email: email || null,
+          registration_type: 'founderChairman',
+          hierarchy_level: 7, // Chairman is level 7
+          // ✅ Location fields for chairman
+          state: 'Maharashtra', // ✅ Set state to Maharashtra
+          district: district || 'Maharashtra',
+          village: village || 'Headquarters',
+          division: null, // Chairman has no division
+          zone: null, // Chairman has no zone
+          cluster: null, // Chairman has no cluster
+          mini_cluster: null, // Chairman has no mini_cluster
+          address: address || null,
+          dob: dob || null,
+          gender: gender || null,
+          // ✅ Organizational fields
+          vibhag_id: null, // ✅ Chairman has NO vibhag
+          leader_id: null, // Chairman has no leader
+          superior_id: null, // Chairman has no superior
+          organizational_unit_id: null, // Chairman has no org unit
+          // Security fields
+          pin_hash,
+          encrypted_recovery_key: encrypted_recovery_key || null,
+          recovery_key_salt: recovery_key_salt || null,
+          // Agreement
+          agreement_accepted: true,
+          agreement_accepted_at: new Date().toISOString(),
+          // Status
+          is_active: true,
+          is_verified: false, // Start as pending
+          verification_status: 'pending',
+          verified_by: null,
+          verified_at: null,
+        })
+        .select()
+        .single();
+
+      if (insertError) {
+        console.error('❌ Chairman creation error:', insertError);
+        throw new Error(`Failed to create chairman: ${insertError.message}`);
+      }
+
+      console.log('✅ Chairman created (pending):', newChairman.id);
+
+      // ✅ STEP 2: Immediately self-verify (chairman verifies themselves)
+      const { data: verifiedChairman, error: updateError } = await supabase
+        .from('users')
+        .update({
+          is_verified: true,
+          verification_status: 'approved',
+          verified_by: newChairman.id, // ✅ Self-verification
+          verified_at: new Date().toISOString(),
+        })
+        .eq('id', newChairman.id)
+        .select()
+        .single();
+
+      if (updateError) {
+        console.error('❌ Chairman verification error:', updateError);
+        throw new Error(`Failed to verify chairman: ${updateError.message}`);
+      }
+
+      console.log('✅ Chairman auto-verified by themselves');
+
+      // ✅ STEP 3: Generate tokens
+      const accessToken = JWTUtil.generateAccessToken(
+        verifiedChairman.id,
+        phone || undefined,
+        email || undefined,
+        phone ? 'phone' : 'email'
+      );
+      const refreshToken = JWTUtil.generateRefreshToken(verifiedChairman.id);
+
+      // ✅ STEP 4: Update tokens
+      await supabase
+        .from('users')
+        .update({
+          refresh_token: refreshToken,
+          refresh_token_expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+          last_login_at: new Date().toISOString(),
+        })
+        .eq('id', verifiedChairman.id);
+
+      console.log('═══════════════════════════════════');
+      console.log('✅ CHAIRMAN ACCOUNT CREATED & VERIFIED');
+      console.log('═══════════════════════════════════');
+      console.log('ID:', verifiedChairman.id);
+      console.log('Name:', verifiedChairman.full_name);
+      console.log('Phone:', verifiedChairman.phone);
+      console.log('Email:', verifiedChairman.email);
+      console.log('Registration Type:', verifiedChairman.registration_type);
+      console.log('Hierarchy Level:', verifiedChairman.hierarchy_level);
+      console.log('State:', verifiedChairman.state); // ✅ Should be 'Maharashtra'
+      console.log('District:', verifiedChairman.district);
+      console.log('Village:', verifiedChairman.village);
+      console.log('Vibhag ID:', verifiedChairman.vibhag_id); // ✅ Should be null
+      console.log('Leader ID:', verifiedChairman.leader_id); // ✅ Should be null
+      console.log('Superior ID:', verifiedChairman.superior_id); // ✅ Should be null
+      console.log('Is Verified:', verifiedChairman.is_verified);
+      console.log('Verification Status:', verifiedChairman.verification_status);
+      console.log('Verified By:', verifiedChairman.verified_by, '(SELF)');
+      console.log('Verified At:', verifiedChairman.verified_at);
+      console.log('Created At:', verifiedChairman.created_at);
+      console.log('═══════════════════════════════════');
+
+      res.status(201).json({
+        success: true,
+        message: 'Chairman account created and verified successfully',
+        data: {
+          user_id: verifiedChairman.id,
+          firebase_uid: verifiedChairman.firebase_uid,
+          phone: verifiedChairman.phone,
+          email: verifiedChairman.email,
+          full_name: verifiedChairman.full_name,
+          registration_type: verifiedChairman.registration_type,
+          hierarchy_level: verifiedChairman.hierarchy_level,
+          state: verifiedChairman.state,
+          district: verifiedChairman.district,
+          village: verifiedChairman.village,
+          vibhag_id: verifiedChairman.vibhag_id, // null
+          leader_id: verifiedChairman.leader_id, // null
+          superior_id: verifiedChairman.superior_id, // null
+          is_verified: verifiedChairman.is_verified,
+          verification_status: verifiedChairman.verification_status,
+          verified_by: verifiedChairman.verified_by,
+          verified_at: verifiedChairman.verified_at,
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        },
+      });
+    } catch (error: any) {
+      console.error('❌ Chairman registration error:', error);
+      AuthController.handleError(error, res);
+    }
+  }
+
   static async registerLeader(req: Request, res: Response): Promise<void> {
     try {
-      console.log('📥 Register Leader request:', req.body);
-
       const {
         firebase_uid,
         full_name,
         phone,
+        email,
         district,
-        village, // This becomes vibhag_name
+        village,
         dob,
         gender,
         address,
@@ -169,23 +374,74 @@ export class AuthController {
         agreement_accepted,
       } = req.body;
 
-      // Check if phone already exists
-      const { data: existingUser } = await supabase
-        .from('users')
-        .select('id')
-        .eq('phone', phone)
-        .is('deleted_at', null)
-        .single();
+      console.log('Leader Registration Data:', { firebase_uid, phone, email, full_name });
 
-      if (existingUser) {
+      if (!firebase_uid) {
+        res.status(400).json({ success: false, error: 'firebase_uid is required' });
+        return;
+      }
+
+      const authType = AuthController.detectAuthType(firebase_uid);
+      console.log('Auth Type:', authType);
+
+      if (authType === 'unknown') {
         res.status(400).json({
           success: false,
-          error: 'Phone number already registered',
+          error: 'Invalid firebase_uid format',
+          details: 'Must be Firebase UID (28 chars) or Supabase UUID (UUID v4)',
         });
         return;
       }
 
-      // Check if Vibhag already exists
+      if (!phone && !email) {
+        res.status(400).json({ success: false, error: 'Either phone or email is required' });
+        return;
+      }
+
+      const { data: existingByUid } = await supabase
+        .from('users')
+        .select('id, phone, email')
+        .eq('firebase_uid', firebase_uid)
+        .is('deleted_at', null)
+        .single();
+
+      if (existingByUid) {
+        res.status(400).json({
+          success: false,
+          error: 'Account already registered',
+          details: { phone: existingByUid.phone, email: existingByUid.email },
+        });
+        return;
+      }
+
+      if (phone) {
+        const { data: existingPhone } = await supabase
+          .from('users')
+          .select('id')
+          .eq('phone', phone)
+          .is('deleted_at', null)
+          .single();
+
+        if (existingPhone) {
+          res.status(400).json({ success: false, error: 'Phone number already registered' });
+          return;
+        }
+      }
+
+      if (email) {
+        const { data: existingEmail } = await supabase
+          .from('users')
+          .select('id')
+          .eq('email', email)
+          .is('deleted_at', null)
+          .single();
+
+        if (existingEmail) {
+          res.status(400).json({ success: false, error: 'Email already registered' });
+          return;
+        }
+      }
+
       const { data: existingVibhag } = await supabase
         .from('vibhags')
         .select('id, vibhag_name')
@@ -202,48 +458,44 @@ export class AuthController {
         return;
       }
 
-      // Start transaction: Create user + Create vibhag
+      const insertData: any = {
+        firebase_uid,
+        full_name,
+        phone: phone || null,
+        email: email || null,
+        registration_type: 'leader',
+        district,
+        village,
+        dob,
+        gender,
+        address,
+        aadhaar_url,
+        pan_url,
+        photo_url,
+        pin_hash,
+        encrypted_recovery_key,
+        recovery_key_salt,
+        agreement_accepted,
+        agreement_accepted_at: agreement_accepted ? new Date().toISOString() : null,
+        is_active: true,
+        is_verified: false,
+        verification_status: 'pending',
+      };
 
-      // 1. Create User
       const { data: newUser, error: userError } = await supabase
         .from('users')
-        .insert({
-          firebase_uid,
-          full_name,
-          phone,
-          registration_type: 'leader',
-          district,
-          village,
-          dob,
-          gender,
-          address,
-          aadhaar_url,
-          pan_url,
-          photo_url,
-          pin_hash,
-          encrypted_recovery_key,
-          recovery_key_salt,
-          agreement_accepted,
-          agreement_accepted_at: agreement_accepted ? new Date().toISOString() : null,
-          is_active: true,
-          is_verified: false,
-          verification_status: 'pending',
-        })
+        .insert(insertData)
         .select()
         .single();
 
       if (userError || !newUser) {
-        console.error('❌ User creation error:', userError);
-        res.status(500).json({
-          success: false,
-          error: 'Failed to create user account',
-        });
+        console.error('User creation error:', userError);
+        res.status(500).json({ success: false, error: 'Failed to create user account' });
         return;
       }
 
-      console.log('✅ User created:', newUser.id);
+      console.log('User created:', newUser.id);
 
-      // 2. Create Vibhag
       const { data: newVibhag, error: vibhagError } = await supabase
         .from('vibhags')
         .insert({
@@ -252,41 +504,25 @@ export class AuthController {
           leader_id: newUser.id,
           is_active: true,
           verification_status: 'pending',
-          total_members: 1, // Leader counts as first member
+          total_members: 1,
         })
         .select()
         .single();
 
       if (vibhagError || !newVibhag) {
-        console.error('❌ Vibhag creation error:', vibhagError);
-
-        // Rollback: Delete user
         await supabase.from('users').delete().eq('id', newUser.id);
-
-        res.status(500).json({
-          success: false,
-          error: 'Failed to create Vibhag',
-        });
+        console.error('Vibhag creation error:', vibhagError);
+        res.status(500).json({ success: false, error: 'Failed to create Vibhag' });
         return;
       }
 
-      console.log('✅ Vibhag created:', newVibhag.id);
+      console.log('Vibhag created:', newVibhag.id);
 
-      // 3. Update user with vibhag_id
-      const { error: updateError } = await supabase
-        .from('users')
-        .update({ vibhag_id: newVibhag.id })
-        .eq('id', newUser.id);
+      await supabase.from('users').update({ vibhag_id: newVibhag.id }).eq('id', newUser.id);
 
-      if (updateError) {
-        console.error('❌ User update error:', updateError);
-      }
-
-      // Generate tokens
-      const accessToken = JWTUtil.generateAccessToken(newUser.id, phone);
+      const accessToken = JWTUtil.generateAccessToken(newUser.id, phone || email);
       const refreshToken = JWTUtil.generateRefreshToken(newUser.id);
 
-      // Save refresh token
       await supabase
         .from('users')
         .update({
@@ -303,6 +539,7 @@ export class AuthController {
           user_id: newUser.id,
           vibhag_id: newVibhag.id,
           phone: newUser.phone,
+          email: newUser.email,
           full_name: newUser.full_name,
           registration_type: newUser.registration_type,
           dob: newUser.dob,
@@ -312,23 +549,18 @@ export class AuthController {
         },
       });
     } catch (error: any) {
-      console.error('❌ Register Leader error:', error);
-      res.status(500).json({
-        success: false,
-        error: error.message || 'Internal server error',
-      });
+      console.error('Leader registration error:', error);
+      AuthController.handleError(error, res);
     }
   }
 
-  // 🆕 Register Member to existing Vibhag
   static async registerMember(req: Request, res: Response): Promise<void> {
     try {
-      console.log('📥 Register Member request:', req.body);
-
       const {
         firebase_uid,
         full_name,
         phone,
+        email,
         district,
         village,
         dob,
@@ -346,23 +578,97 @@ export class AuthController {
         agreement_accepted,
       } = req.body;
 
-      // Check if phone already exists
-      const { data: existingUser } = await supabase
-        .from('users')
-        .select('id')
-        .eq('phone', phone)
-        .is('deleted_at', null)
-        .single();
+      console.log('Member Registration Data:', JSON.stringify(req.body, null, 2));
 
-      if (existingUser) {
+      if (!firebase_uid || typeof firebase_uid !== 'string') {
+        console.error('Missing firebase_uid');
+        res.status(400).json({ success: false, error: 'firebase_uid is required' });
+        return;
+      }
+
+      const authType = AuthController.detectAuthType(firebase_uid);
+      console.log('Auth Type Detected:', authType);
+      console.log('UID:', firebase_uid);
+      console.log('UID Length:', firebase_uid.length);
+
+      if (authType === 'unknown') {
+        console.error('Invalid firebase_uid format');
         res.status(400).json({
           success: false,
-          error: 'Phone number already registered',
+          error: 'Invalid firebase_uid format',
+          received: firebase_uid,
+          length: firebase_uid.length,
+          expected: {
+            firebase: '28 alphanumeric characters',
+            supabase: 'UUID v4 format',
+          },
         });
         return;
       }
 
-      // Verify Vibhag exists
+      if (!phone && !email) {
+        console.error('Missing both phone and email');
+        res.status(400).json({ success: false, error: 'Either phone or email is required' });
+        return;
+      }
+
+      if (!full_name || !registration_type) {
+        res.status(400).json({ success: false, error: 'Missing required fields' });
+        return;
+      }
+
+      const { data: existingByUid } = await supabase
+        .from('users')
+        .select('id, phone, email')
+        .eq('firebase_uid', firebase_uid)
+        .is('deleted_at', null)
+        .single();
+
+      if (existingByUid) {
+        console.log('User already exists with this UID:', existingByUid.id);
+        res.status(409).json({
+          success: false,
+          error: 'User already registered with this account',
+          firebase_uid,
+          existing_user: {
+            id: existingByUid.id,
+            phone: existingByUid.phone,
+            email: existingByUid.email,
+          },
+        });
+        return;
+      }
+
+      if (phone) {
+        const { data: existingPhone } = await supabase
+          .from('users')
+          .select('id, firebase_uid')
+          .eq('phone', phone)
+          .is('deleted_at', null)
+          .single();
+
+        if (existingPhone) {
+          console.log('Phone already registered:', phone);
+          res.status(409).json({ success: false, error: 'Phone number already registered' });
+          return;
+        }
+      }
+
+      if (email) {
+        const { data: existingEmail } = await supabase
+          .from('users')
+          .select('id, firebase_uid')
+          .eq('email', email)
+          .is('deleted_at', null)
+          .single();
+
+        if (existingEmail) {
+          console.log('Email already registered:', email);
+          res.status(409).json({ success: false, error: 'Email already registered' });
+          return;
+        }
+      }
+
       const { data: vibhag, error: vibhagError } = await supabase
         .from('vibhags')
         .select('id, leader_id')
@@ -371,59 +677,76 @@ export class AuthController {
         .single();
 
       if (vibhagError || !vibhag) {
-        res.status(404).json({
-          success: false,
-          error: 'Vibhag not found',
-        });
+        console.error('Vibhag not found:', vibhag_id);
+        res.status(404).json({ success: false, error: 'Vibhag not found' });
         return;
       }
 
-      // Create Member
+      const insertData: any = {
+        firebase_uid,
+        full_name,
+        phone: phone || null,
+        email: email || null,
+        registration_type,
+        district,
+        village,
+        dob,
+        gender,
+        address,
+        aadhaar_url,
+        pan_url,
+        photo_url,
+        vibhag_id,
+        leader_id,
+        pin_hash,
+        encrypted_recovery_key,
+        recovery_key_salt,
+        agreement_accepted,
+        agreement_accepted_at: agreement_accepted ? new Date().toISOString() : null,
+        is_active: true,
+        is_verified: false,
+        verification_status: 'pending',
+      };
+
+      console.log('Inserting user data:', insertData);
+
       const { data: newUser, error: userError } = await supabase
         .from('users')
-        .insert({
-          firebase_uid,
-          full_name,
-          phone,
-          registration_type,
-          district,
-          village,
-          dob,
-          gender,
-          address,
-          aadhaar_url,
-          pan_url,
-          photo_url,
-          vibhag_id,
-          leader_id,
-          pin_hash,
-          encrypted_recovery_key,
-          recovery_key_salt,
-          agreement_accepted,
-          agreement_accepted_at: agreement_accepted ? new Date().toISOString() : null,
-          is_active: true,
-          is_verified: false,
-          verification_status: 'pending',
-        })
+        .insert(insertData)
         .select()
         .single();
 
-      if (userError || !newUser) {
-        console.error('❌ Member creation error:', userError);
-        res.status(500).json({
-          success: false,
-          error: 'Failed to create member account',
-        });
+      if (userError) {
+        console.error('Database error:', userError);
+
+        if (userError.code === '23505') {
+          res.status(409).json({ success: false, error: 'User already exists' });
+          return;
+        }
+        if (userError.code === '23503') {
+          res
+            .status(400)
+            .json({ success: false, error: 'Invalid reference (leader_id not found)' });
+          return;
+        }
+
+        throw userError;
+      }
+
+      if (!newUser) {
+        console.error('User creation failed - no data returned');
+        res.status(500).json({ success: false, error: 'Failed to create member account' });
         return;
       }
 
-      console.log('✅ Member created:', newUser.id);
+      console.log('User registered successfully');
+      console.log('User ID:', newUser.id);
+      console.log('Auth Type:', authType);
+      console.log('Firebase UID:', firebase_uid);
 
-      // Generate tokens
-      const accessToken = JWTUtil.generateAccessToken(newUser.id, phone);
+      const accessToken = JWTUtil.generateAccessToken(newUser.id, phone || email);
       const refreshToken = JWTUtil.generateRefreshToken(newUser.id);
 
-      // Save refresh token
       await supabase
         .from('users')
         .update({
@@ -440,6 +763,7 @@ export class AuthController {
           user_id: newUser.id,
           vibhag_id: newUser.vibhag_id,
           phone: newUser.phone,
+          email: newUser.email,
           full_name: newUser.full_name,
           registration_type: newUser.registration_type,
           dob: newUser.dob,
@@ -450,22 +774,16 @@ export class AuthController {
         },
       });
     } catch (error: any) {
-      console.error('❌ Register Member error:', error);
-      res.status(500).json({
-        success: false,
-        error: error.message || 'Internal server error',
-      });
+      console.error('Member registration error:', error.message);
+      console.error('Stack:', error.stack);
+      AuthController.handleError(error, res);
     }
   }
 
-  // 🆕 Get available leaders in a location
   static async getAvailableLeaders(req: Request, res: Response): Promise<void> {
     try {
       const { district, village } = req.body;
 
-      console.log(`🔍 Fetching leaders for: ${village}, ${district}`);
-
-      // Find vibhag with verification status
       const { data: vibhag } = await supabase
         .from('vibhags')
         .select('id, leader_id, verification_status, is_active')
@@ -483,7 +801,6 @@ export class AuthController {
         return;
       }
 
-      // Check if vibhag is active
       if (!vibhag.is_active) {
         res.status(200).json({
           success: true,
@@ -493,7 +810,6 @@ export class AuthController {
         return;
       }
 
-      // Get leader details
       const { data: leader, error } = await supabase
         .from('users')
         .select('id, full_name, phone, is_verified')
@@ -519,25 +835,21 @@ export class AuthController {
             phone: leader.phone,
             is_verified: leader.is_verified,
             vibhag_id: vibhag.id,
-            vibhag_verification_status: vibhag.verification_status, // ✅ NEW: Added vibhag verification
+            vibhag_verification_status: vibhag.verification_status,
             vibhag_is_active: vibhag.is_active,
           },
         ],
       });
     } catch (error: any) {
-      console.error('❌ Get leaders error:', error);
-      res.status(500).json({
-        success: false,
-        error: error.message || 'Internal server error',
-      });
+      AuthController.handleError(error, res);
     }
   }
 
-  // Complete Registration (Save everything to DB) - WITH JWT TOKENS
   static async completeRegistration(req: Request, res: Response) {
     try {
       const {
         phone,
+        email,
         firebase_uid,
         user_data,
         pin_hash,
@@ -546,7 +858,6 @@ export class AuthController {
         agreement_accepted,
       } = req.body;
 
-      // Extract data from user_data object
       const {
         registration_type,
         full_name,
@@ -561,25 +872,36 @@ export class AuthController {
         leader_id,
       } = user_data;
 
-      // Validate required fields
-      if (!registration_type || !full_name || !phone) {
-        throw new Error('Missing required fields: registration_type, full_name, or phone');
+      if (!firebase_uid) {
+        res.status(400).json({ success: false, error: 'firebase_uid is required' });
+        return;
       }
 
-      // Validate leader_id for members
-      if (
-        registration_type === 'sabhasadh' ||
-        registration_type === 'secretary' ||
-        registration_type === 'treasurer'
-      ) {
+      const authType = AuthController.detectAuthType(firebase_uid);
+
+      if (authType === 'unknown') {
+        res.status(400).json({ success: false, error: 'Invalid firebase_uid format' });
+        return;
+      }
+
+      if (!phone && !email) {
+        res.status(400).json({ success: false, error: 'Either phone or email is required' });
+        return;
+      }
+
+      if (!registration_type || !full_name) {
+        throw new Error('Missing required fields: registration_type or full_name');
+      }
+
+      if (['sabhasadh', 'secretary', 'treasurer'].includes(registration_type)) {
         if (!leader_id) {
-          return res.status(400).json({
+          res.status(400).json({
             success: false,
             error: 'Leader ID is required for Sabhasadh, Secretary, and Treasurer registration',
           });
+          return;
         }
 
-        // Verify leader exists and is active
         const { data: leader, error: leaderError } = await supabase
           .from('users')
           .select('id, registration_type, is_active')
@@ -590,91 +912,120 @@ export class AuthController {
           .single();
 
         if (leaderError || !leader) {
-          return res.status(400).json({
+          res.status(400).json({
             success: false,
             error: 'Invalid Leader ID. Leader not found or inactive.',
           });
+          return;
         }
-
-        console.log('✅ Valid leader found:', leader_id);
       }
 
-      // Validate gender if provided
       if (gender && gender !== 'male' && gender !== 'female') {
-        return res.status(400).json({
+        res.status(400).json({
           success: false,
           error: 'Gender must be either "male" or "female"',
         });
+        return;
       }
 
-      // Check if user already exists
-      const { data: existingUser } = await supabase
+      const { data: existingByUid } = await supabase
         .from('users')
         .select('id')
-        .eq('phone', phone)
-        .eq('registration_type', registration_type)
+        .eq('firebase_uid', firebase_uid)
         .is('deleted_at', null)
         .single();
 
-      if (existingUser) {
-        console.log('❌ User already exists');
-        return res.status(409).json({
+      if (existingByUid) {
+        res.status(409).json({
           success: false,
-          error: 'User already registered with this phone number',
+          error: 'User already registered with this account',
         });
+        return;
       }
 
-      // Insert into database
+      if (phone) {
+        const { data: existingUser } = await supabase
+          .from('users')
+          .select('id')
+          .eq('phone', phone)
+          .eq('registration_type', registration_type)
+          .is('deleted_at', null)
+          .single();
+
+        if (existingUser) {
+          res.status(409).json({
+            success: false,
+            error: 'User already registered with this phone number',
+          });
+          return;
+        }
+      }
+
+      if (email) {
+        const { data: existingEmail } = await supabase
+          .from('users')
+          .select('id')
+          .eq('email', email)
+          .is('deleted_at', null)
+          .single();
+
+        if (existingEmail) {
+          res.status(409).json({
+            success: false,
+            error: 'Email already registered',
+          });
+          return;
+        }
+      }
+
+      const insertData: any = {
+        firebase_uid,
+        phone: phone || null,
+        email: email || null,
+        registration_type,
+        full_name,
+        address: address || null,
+        district: district || null,
+        village: village || null,
+        aadhaar_url: aadhaar_url || null,
+        pan_url: pan_url || null,
+        photo_url: photo_url || null,
+        dob: dob || null,
+        gender: gender || null,
+        leader_id: leader_id || null,
+        pin_hash,
+        encrypted_recovery_key,
+        recovery_key_salt,
+        agreement_accepted: agreement_accepted || true,
+        agreement_accepted_at: new Date().toISOString(),
+        is_verified: false,
+        verification_status: 'pending',
+        is_active: true,
+      };
+
       const { data: newUser, error: insertError } = await supabase
         .from('users')
-        .insert({
-          firebase_uid,
-          phone,
-          registration_type,
-          full_name,
-          address: address || null,
-          district: district || null,
-          village: village || null,
-          aadhaar_url: aadhaar_url || null,
-          pan_url: pan_url || null,
-          photo_url: photo_url || null,
-          dob: dob || null,
-          gender: gender || null,
-          leader_id: leader_id || null,
-          pin_hash,
-          encrypted_recovery_key,
-          recovery_key_salt,
-          agreement_accepted: agreement_accepted || true,
-          agreement_accepted_at: new Date().toISOString(),
-          is_verified: false,
-          verification_status: 'pending',
-          is_active: true,
-        })
+        .insert(insertData)
         .select()
         .single();
 
       if (insertError) {
-        console.error('❌ Insert error:', insertError);
         throw new Error(`Registration failed: ${insertError.message}`);
       }
 
-      // Generate JWT tokens
-      const accessToken = JWTUtil.generateAccessToken(newUser.id, newUser.phone);
+      const accessToken = JWTUtil.generateAccessToken(newUser.id, phone || email);
       const refreshToken = JWTUtil.generateRefreshToken(newUser.id);
 
-      // Save refresh token to database
       await supabase.from('users').update({ refresh_token: refreshToken }).eq('id', newUser.id);
 
-      // Return user data WITH tokens
       res.status(201).json({
         success: true,
         message: 'Registration completed successfully',
-        userId: newUser.id,
-        phone: newUser.phone,
         data: {
           user_id: newUser.id,
           firebase_uid: newUser.firebase_uid,
           phone: newUser.phone,
+          email: newUser.email,
           full_name: newUser.full_name,
           registration_type: newUser.registration_type,
           dob: newUser.dob,
@@ -685,46 +1036,48 @@ export class AuthController {
         },
       });
     } catch (error: any) {
-      console.error('❌ Registration error:', error);
       AuthController.handleError(error, res);
     }
   }
 
-  // Login with PIN
   static async loginWithPin(req: Request, res: Response) {
     try {
-      const { phone, pin_hash } = req.body;
+      const { phone, email, pin_hash } = req.body;
 
-      // Find user by phone
-      const { data: user, error } = await supabase
-        .from('users')
-        .select('*')
-        .eq('phone', phone)
-        .is('deleted_at', null)
-        .single();
+      if (!phone && !email) {
+        res.status(400).json({ success: false, error: 'Either phone or email is required' });
+        return;
+      }
+
+      let query = supabase.from('users').select('*').is('deleted_at', null);
+
+      if (phone) {
+        query = query.eq('phone', phone);
+      } else if (email) {
+        query = query.eq('email', email);
+      }
+
+      const { data: user, error } = await query.single();
 
       if (error || !user) {
-        console.log('❌ User not found:', phone);
-        return res.status(404).json({
+        res.status(404).json({
           success: false,
           error: 'User not found. Please register first.',
         });
+        return;
       }
 
-      // Verify PIN hash
       if (user.pin_hash !== pin_hash) {
-        console.log('❌ Invalid PIN for:', phone);
-        return res.status(401).json({
+        res.status(401).json({
           success: false,
           error: 'Invalid PIN',
         });
+        return;
       }
 
-      // Generate JWT tokens
-      const accessToken = JWTUtil.generateAccessToken(user.id, user.phone);
+      const accessToken = JWTUtil.generateAccessToken(user.id, phone || email);
       const refreshToken = JWTUtil.generateRefreshToken(user.id);
 
-      // Update last login and save refresh token
       await supabase
         .from('users')
         .update({
@@ -733,13 +1086,13 @@ export class AuthController {
         })
         .eq('id', user.id);
 
-      // Return user data with tokens
       res.status(200).json({
         success: true,
         message: 'Login successful',
         data: {
           user_id: user.id,
           phone: user.phone,
+          email: user.email,
           full_name: user.full_name,
           registration_type: user.registration_type,
           firebase_uid: user.firebase_uid,
@@ -752,42 +1105,93 @@ export class AuthController {
         },
       });
     } catch (error: any) {
-      console.error('❌ Login error:', error);
       AuthController.handleError(error, res);
     }
   }
 
-  // Legacy: Verify OTP (kept for backward compatibility)
   static async verifyOTP(req: Request, res: Response) {
     try {
       const { phone, idToken } = req.body;
 
+      console.log('═══════════════════════════════════');
+      console.log('VERIFY OTP REQUEST');
+      console.log('Phone:', phone);
+      console.log('═══════════════════════════════════');
+
+      if (!phone) {
+        res.status(400).json({
+          success: false,
+          error: 'Phone number is required',
+        });
+        return;
+      }
+
+      // ✅ Verify Firebase ID token (for OTP-based phone auth)
       const decodedToken = await admin.auth().verifyIdToken(idToken);
       const firebaseUid = decodedToken.uid;
 
-      // Check if user exists
-      const { data: existingUser } = await supabase
+      console.log('✅ Firebase OTP token verified');
+      console.log('Firebase UID:', firebaseUid);
+      console.log('Phone from token:', decodedToken.phone_number);
+
+      // ✅ STEP 1: Try to find user by phone (supports all registration types)
+      const { data: existingUser, error: userError } = await supabase
         .from('users')
         .select('*')
-        .eq('firebase_uid', firebaseUid)
+        .eq('phone', phone)
         .is('deleted_at', null)
         .single();
 
-      if (existingUser) {
-        console.log('✅ Existing user found');
+      if (userError && userError.code !== 'PGRST116') {
+        console.error('❌ Database error:', userError);
+        throw userError;
+      }
 
-        // Generate tokens for existing user
-        const accessToken = JWTUtil.generateAccessToken(existingUser.id, existingUser.phone);
+      if (existingUser) {
+        console.log('✅ Existing user found by phone');
+        console.log('User ID:', existingUser.id);
+        console.log('Registration Type:', existingUser.registration_type);
+        console.log('Hierarchy Level:', existingUser.hierarchy_level);
+        console.log('Current Firebase UID:', existingUser.firebase_uid);
+        console.log('New Firebase UID:', firebaseUid);
+
+        // ✅ STEP 2: Update firebase_uid if different (for chairman or reinstalled users)
+        if (existingUser.firebase_uid !== firebaseUid) {
+          console.log('🔄 Updating Firebase UID...');
+
+          const { error: updateError } = await supabase
+            .from('users')
+            .update({ firebase_uid: firebaseUid })
+            .eq('id', existingUser.id);
+
+          if (updateError) {
+            console.error('❌ Failed to update Firebase UID:', updateError);
+          } else {
+            console.log('✅ Firebase UID updated successfully');
+            existingUser.firebase_uid = firebaseUid; // Update local object
+          }
+        }
+
+        // ✅ STEP 3: Generate tokens
+        const accessToken = JWTUtil.generateAccessToken(
+          existingUser.id,
+          existingUser.phone || undefined,
+          existingUser.email || undefined,
+          'phone' // OTP login is always phone-based
+        );
         const refreshToken = JWTUtil.generateRefreshToken(existingUser.id);
 
-        // Update last login
+        // ✅ STEP 4: Update last login and refresh token
         await supabase
           .from('users')
           .update({
             last_login_at: new Date().toISOString(),
             refresh_token: refreshToken,
+            refresh_token_expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
           })
           .eq('id', existingUser.id);
+
+        console.log('✅ Login successful for existing user');
 
         return res.json({
           success: true,
@@ -801,21 +1205,25 @@ export class AuthController {
         });
       }
 
+      // ✅ STEP 5: New user - proceed with registration
+      console.log('📝 New user detected - phone not found in database');
+      console.log('User should proceed with registration');
+
       res.json({
         success: true,
         message: 'OTP verified - proceed with registration',
         data: {
           firebase_uid: firebaseUid,
+          phone: phone,
           isNewUser: true,
         },
       });
-    } catch (error) {
-      console.error('❌ OTP verification error:', error);
+    } catch (error: any) {
+      console.error('❌ verifyOTP error:', error);
       AuthController.handleError(error, res);
     }
   }
 
-  // Save agreement
   static async saveAgreement(req: Request, res: Response) {
     try {
       const userId = (req as any).user.userId;
@@ -839,7 +1247,6 @@ export class AuthController {
     }
   }
 
-  // Save recovery key
   static async saveRecoveryKey(req: Request, res: Response) {
     try {
       const userId = (req as any).user.userId;
@@ -867,7 +1274,6 @@ export class AuthController {
     try {
       const { user_id, refresh_token } = req.body;
 
-      // Get user and check refresh token
       const { data: user, error } = await supabase
         .from('users')
         .select('refresh_token, refresh_token_expires_at, is_active, deleted_at')
@@ -876,39 +1282,20 @@ export class AuthController {
         .single();
 
       if (error || !user) {
-        console.log('❌ User not found');
-        return res.json({
-          success: false,
-          message: 'Session invalid',
-        });
+        return res.json({ success: false, message: 'Session invalid' });
       }
 
-      // Check if user is active
       if (!user.is_active) {
-        console.log('❌ User inactive');
-        return res.json({
-          success: false,
-          message: 'Account inactive',
-        });
+        return res.json({ success: false, message: 'Account inactive' });
       }
 
-      // Check if refresh token matches
       if (user.refresh_token !== refresh_token) {
-        console.log('❌ Token mismatch');
-        return res.json({
-          success: false,
-          message: 'Invalid token',
-        });
+        return res.json({ success: false, message: 'Invalid token' });
       }
 
-      // Check if token expired
       const expiresAt = new Date(user.refresh_token_expires_at);
       if (new Date() > expiresAt) {
-        console.log('❌ Token expired');
-        return res.json({
-          success: false,
-          message: 'Session expired',
-        });
+        return res.json({ success: false, message: 'Session expired' });
       }
 
       res.json({
@@ -916,17 +1303,13 @@ export class AuthController {
         message: 'Session valid',
       });
     } catch (error: any) {
-      console.error('❌ Session verification error:', error);
       AuthController.handleError(error, res);
     }
   }
 
-  // Check if user phone exists
   static async checkUserPhone(req: Request, res: Response): Promise<void> {
     try {
       let { phone } = req.body;
-
-      console.log('🔍 Checking if phone exists:', phone);
 
       if (!phone || phone.trim().length === 0) {
         res.status(400).json({
@@ -936,11 +1319,8 @@ export class AuthController {
         return;
       }
 
-      // ✅ Normalize phone to +91XXXXXXXXXX format
       phone = Validators.normalizePhone(phone);
-      console.log('📱 Normalized phone:', phone);
 
-      // Check if phone exists in users table
       const { data: existingUser, error } = await supabase
         .from('users')
         .select('id, phone, registration_type, is_active, is_verified')
@@ -953,8 +1333,6 @@ export class AuthController {
       }
 
       const exists = !!existingUser;
-
-      console.log(exists ? '✅ Phone exists' : '❌ Phone not found');
 
       res.status(200).json({
         success: true,
@@ -970,31 +1348,30 @@ export class AuthController {
           : null,
       });
     } catch (error: any) {
-      console.error('❌ Check phone error:', error);
-      res.status(500).json({
-        success: false,
-        error: error.message || 'Internal server error',
-      });
+      AuthController.handleError(error, res);
     }
   }
 
-  // Recover passkey
   static async recoverPasskey(req: Request, res: Response) {
     try {
-      const { phone, idToken } = req.body;
+      const { phone, email, idToken } = req.body;
 
-      // Verify Firebase token
       const decodedToken = await admin.auth().verifyIdToken(idToken);
       const firebaseUid = decodedToken.uid;
 
-      // Get user's recovery key
-      const { data: user, error } = await supabase
+      let query = supabase
         .from('users')
         .select('encrypted_recovery_key')
         .eq('firebase_uid', firebaseUid)
-        .eq('phone', phone)
-        .is('deleted_at', null)
-        .single();
+        .is('deleted_at', null);
+
+      if (phone) {
+        query = query.eq('phone', phone);
+      } else if (email) {
+        query = query.eq('email', email);
+      }
+
+      const { data: user, error } = await query.single();
 
       if (error || !user) {
         throw new Error('User not found');
@@ -1011,108 +1388,153 @@ export class AuthController {
     }
   }
 
-  // Verify recovery passkey with phone number
   static async verifyRecoveryPasskey(req: Request, res: Response) {
     try {
-      const { phone, recovery_passkey } = req.body;
+      const { phone, email, recovery_passkey } = req.body;
 
-      // Get user by phone
-      const { data: user, error } = await supabase
-        .from('users')
-        .select(
-          'id, phone, encrypted_recovery_key, recovery_key_salt, pin_hash, firebase_uid, full_name, registration_type, photo_url, is_active, deleted_at, dob, gender, leader_id'
-        )
-        .eq('phone', phone)
-        .is('deleted_at', null)
-        .single();
-
-      if (error || !user) {
-        console.log('❌ User not found for phone:', phone);
-        return res.status(404).json({
-          success: false,
-          error: 'User not found with this phone number',
-        });
+      if (!phone && !email) {
+        res.status(400).json({ success: false, error: 'Either phone or email is required' });
+        return;
       }
 
-      // Check if user is active
+      let query = supabase
+        .from('users')
+        .select(
+          'id, phone, email, encrypted_recovery_key, recovery_key_salt, pin_hash, firebase_uid, full_name, registration_type, photo_url, is_active, deleted_at, dob, gender, leader_id'
+        )
+        .is('deleted_at', null);
+
+      if (phone) {
+        query = query.eq('phone', phone);
+      } else if (email) {
+        query = query.eq('email', email);
+      }
+
+      const { data: user, error } = await query.single();
+
+      if (error || !user) {
+        res.status(404).json({
+          success: false,
+          error: 'User not found',
+        });
+        return;
+      }
+
       if (!user.is_active) {
-        console.log('❌ User account is inactive');
-        return res.status(403).json({
+        res.status(403).json({
           success: false,
           error: 'Account is inactive. Please contact support.',
         });
+        return;
       }
 
-      // Check if recovery key exists
       if (!user.encrypted_recovery_key || !user.recovery_key_salt) {
-        console.log('❌ No recovery key set for this user');
-        return res.status(404).json({
+        res.status(404).json({
           success: false,
           error: 'No recovery key found for this account',
         });
+        return;
       }
 
-      try {
-        // Treat salt as UTF8 STRING (not raw bytes)
-        const saltString = user.recovery_key_salt;
+      const saltString = user.recovery_key_salt;
+      const hmac = crypto.createHmac('sha256', saltString);
+      hmac.update(recovery_passkey, 'utf8');
+      const encryptedInput = hmac.digest('base64');
 
-        // Create HMAC with UTF8 encoded salt string as key
-        const hmac = crypto.createHmac('sha256', saltString);
-        hmac.update(recovery_passkey, 'utf8');
-        const encryptedInput = hmac.digest('base64');
+      const isValid = user.encrypted_recovery_key === encryptedInput;
 
-        // Compare the encrypted values
-        const isValid = user.encrypted_recovery_key === encryptedInput;
-
-        if (!isValid) {
-          console.log('❌ Invalid recovery passkey');
-          return res.status(401).json({
-            success: false,
-            error: 'Invalid recovery passkey',
-          });
-        }
-
-        // Generate JWT tokens
-        const accessToken = JWTUtil.generateAccessToken(user.id, phone);
-        const refreshToken = JWTUtil.generateRefreshToken(user.id);
-
-        // Update last login and save refresh token
-        await supabase
-          .from('users')
-          .update({
-            last_login_at: new Date().toISOString(),
-            refresh_token: refreshToken,
-          })
-          .eq('id', user.id);
-
-        // Return success with tokens
-        res.json({
-          success: true,
-          message: 'Recovery passkey verified successfully',
-          data: {
-            user_id: user.id,
-            phone: user.phone,
-            full_name: user.full_name,
-            registration_type: user.registration_type,
-            firebase_uid: user.firebase_uid,
-            photo_url: user.photo_url,
-            pin_hash: user.pin_hash,
-            dob: user.dob,
-            gender: user.gender,
-            leader_id: user.leader_id,
-            access_token: accessToken,
-            refresh_token: refreshToken,
-          },
-        });
-      } catch (encryptError) {
-        console.error('❌ Encryption error:', encryptError);
-        return res.status(500).json({
+      if (!isValid) {
+        res.status(401).json({
           success: false,
-          error: 'Failed to verify passkey',
+          error: 'Invalid recovery passkey',
         });
+        return;
       }
+
+      const accessToken = JWTUtil.generateAccessToken(user.id, phone || email);
+      const refreshToken = JWTUtil.generateRefreshToken(user.id);
+
+      await supabase
+        .from('users')
+        .update({
+          last_login_at: new Date().toISOString(),
+          refresh_token: refreshToken,
+        })
+        .eq('id', user.id);
+
+      res.json({
+        success: true,
+        message: 'Recovery passkey verified successfully',
+        data: {
+          user_id: user.id,
+          phone: user.phone,
+          email: user.email,
+          full_name: user.full_name,
+          registration_type: user.registration_type,
+          firebase_uid: user.firebase_uid,
+          photo_url: user.photo_url,
+          pin_hash: user.pin_hash,
+          dob: user.dob,
+          gender: user.gender,
+          leader_id: user.leader_id,
+          access_token: accessToken,
+          refresh_token: refreshToken,
+        },
+      });
     } catch (error: any) {
-      console.error('❌ Recovery passkey verification error:', error);
+      AuthController.handleError(error, res);
+    }
+  }
+
+  static async sendEmailLoginLink(req: Request, res: Response) {
+    try {
+      const { email } = req.body;
+
+      const { data, error } = await supabase.auth.signInWithOtp({
+        email,
+        options: {
+          emailRedirectTo: `${process.env.FRONTEND_URL}/auth/callback`,
+        },
+      });
+
+      if (error) throw error;
+
+      res.json({
+        success: true,
+        message: 'Magic link sent to your email',
+        data: { email },
+      });
+    } catch (error: any) {
+      AuthController.handleError(error, res);
+    }
+  }
+
+  static async loginWithEmailPassword(req: Request, res: Response) {
+    try {
+      const { email, password } = req.body;
+      const result = await AuthService.authenticateWithEmailPassword(email, password);
+      res.json(result);
+    } catch (error: any) {
+      AuthController.handleError(error, res);
+    }
+  }
+
+  static async registerWithEmailPassword(req: Request, res: Response) {
+    try {
+      const { email, password, full_name, phone, registration_type, district, village } = req.body;
+
+      const result = await AuthService.registerWithEmailPassword(
+        email,
+        password,
+        full_name,
+        phone,
+        registration_type,
+        district,
+        village
+      );
+
+      res.status(201).json(result);
+    } catch (error: any) {
       AuthController.handleError(error, res);
     }
   }

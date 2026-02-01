@@ -3,19 +3,18 @@ import { IUser, IUserCreateInput, IUserResponse } from '../types/user.types';
 import { logger } from '../utils/logger.util';
 
 export class UserService {
-  // Helper method to map snake_case database columns to camelCase TypeScript
   private static mapToUser(data: any): IUser {
     return {
       id: data.id,
       firebaseUid: data.firebase_uid,
       phone: data.phone,
+      email: data.email,
       registrationType: data.registration_type,
       pinHash: data.pin_hash,
       district: data.district,
       village: data.village,
       fullName: data.full_name || '',
       address: data.address,
-      email: data.email,
       aadhaarUrl: data.aadhaar_url,
       panUrl: data.pan_url,
       photoUrl: data.photo_url,
@@ -54,6 +53,26 @@ export class UserService {
       return data ? this.mapToUser(data) : null;
     } catch (error) {
       logger.error('Error finding user by phone', { phone, error });
+      throw error;
+    }
+  }
+
+  static async findByEmail(email: string): Promise<IUser | null> {
+    try {
+      const { data, error } = await supabase
+        .from('users')
+        .select('*')
+        .eq('email', email)
+        .is('deleted_at', null)
+        .single();
+
+      if (error && error.code !== 'PGRST116') {
+        throw error;
+      }
+
+      return data ? this.mapToUser(data) : null;
+    } catch (error) {
+      logger.error('Error finding user by email', { email, error });
       throw error;
     }
   }
@@ -106,13 +125,13 @@ export class UserService {
           {
             firebase_uid: userData.firebaseUid,
             phone: userData.phone,
+            email: userData.email,
             registration_type: userData.registrationType,
             pin_hash: userData.pinHash,
             district: userData.district,
             village: userData.village,
             full_name: userData.fullName,
             address: userData.address,
-            email: userData.email,
             aadhaar_url: userData.aadhaarUrl,
             pan_url: userData.panUrl,
             photo_url: userData.photoUrl,
@@ -122,6 +141,9 @@ export class UserService {
             agreement_accepted_at: userData.agreementAccepted ? new Date().toISOString() : null,
             leader_phone: userData.leaderPhone,
             leader_user_id: userData.leaderUserId,
+            is_active: true,
+            is_verified: false,
+            verification_status: 'pending',
           },
         ])
         .select()
@@ -179,6 +201,7 @@ export class UserService {
       district?: string;
       village?: string;
       email?: string;
+      phone?: string;
     }
   ): Promise<IUser> {
     try {
@@ -200,6 +223,9 @@ export class UserService {
       }
       if (updateData.email !== undefined) {
         dbUpdateData.email = updateData.email;
+      }
+      if (updateData.phone !== undefined) {
+        dbUpdateData.phone = updateData.phone;
       }
 
       const { data, error } = await supabase
@@ -315,33 +341,31 @@ export class UserService {
     }
   }
 
-  // Convert IUser to API response format (camelCase)
   static toUserResponse(user: IUser): IUserResponse {
     return {
       id: user.id,
       phone: user.phone,
+      email: user.email,
       fullName: user.fullName,
       registrationType: user.registrationType,
       isVerified: user.isVerified,
       district: user.district,
       village: user.village,
-      email: user.email,
     };
   }
 
-  // Convert IUser to detailed API response (snake_case for Flutter)
   static toDetailedResponse(user: IUser): any {
     return {
       id: user.id,
       user_id: user.id,
       firebase_uid: user.firebaseUid,
       phone: user.phone,
+      email: user.email,
       full_name: user.fullName,
       registration_type: user.registrationType,
       address: user.address,
       district: user.district,
       village: user.village,
-      email: user.email,
       aadhaar_url: user.aadhaarUrl,
       pan_url: user.panUrl,
       photo_url: user.photoUrl,

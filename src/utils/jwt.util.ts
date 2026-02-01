@@ -2,9 +2,17 @@ import jwt, { SignOptions } from 'jsonwebtoken';
 import { IJWTPayload, IRefreshTokenPayload } from '../types/auth.types';
 
 export class JWTUtil {
-  // Generate access token - accepts userId and phone
-  static generateAccessToken(userId: string, phone: string): string {
-    const payload: IJWTPayload = { userId, phone };
+  static generateAccessToken(
+    userId: string,
+    phone?: string,
+    email?: string,
+    authProvider?: 'phone' | 'email'
+  ): string {
+    const payload: IJWTPayload = { userId };
+    if (phone) payload.phone = phone;
+    if (email) payload.email = email;
+    if (authProvider) payload.role = authProvider;
+
     const secret = process.env.JWT_SECRET as string;
     const options: SignOptions = {
       expiresIn: (process.env.JWT_EXPIRES_IN || '24h') as string,
@@ -17,7 +25,6 @@ export class JWTUtil {
     return jwt.sign(payload, secret, options);
   }
 
-  // Generate refresh token - accepts only userId
   static generateRefreshToken(userId: string): string {
     const payload: IRefreshTokenPayload = { userId };
     const secret = (process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET) as string;
@@ -32,7 +39,6 @@ export class JWTUtil {
     return jwt.sign(payload, secret, options);
   }
 
-  // Verify access token
   static verifyAccessToken(token: string): IJWTPayload {
     try {
       const secret = process.env.JWT_SECRET as string;
@@ -45,7 +51,6 @@ export class JWTUtil {
     }
   }
 
-  // Verify refresh token
   static verifyRefreshToken(token: string): IRefreshTokenPayload {
     try {
       const secret = (process.env.JWT_REFRESH_SECRET || process.env.JWT_SECRET) as string;

@@ -5,6 +5,10 @@ export interface ISendOTPRequest {
   phone: string;
 }
 
+export interface ISendEmailLoginLinkRequest {
+  email: string;
+}
+
 export interface IVerifyOTPRequest {
   phone: string;
   idToken: string;
@@ -22,22 +26,40 @@ export interface IVerifyOTPRequest {
   };
 }
 
+export interface IEmailPasswordLoginRequest {
+  email: string;
+  password: string;
+}
+
+export interface IEmailPasswordRegisterRequest {
+  email: string;
+  password: string;
+  fullName: string;
+  phone?: string;
+  registrationType: RegistrationType;
+  district?: string;
+  village?: string;
+}
+
 export interface IAuthResponse {
   success: boolean;
   user: {
     id: string;
-    phone: string;
+    phone?: string;
+    email?: string;
     fullName: string;
     registrationType: RegistrationType;
     isVerified: boolean;
   };
   accessToken: string;
   refreshToken: string;
+  authProvider: 'phone' | 'email';
 }
 
 export interface IJWTPayload {
   userId: string;
-  phone: string;
+  phone?: string;
+  email?: string;
   role?: string;
 }
 
@@ -45,7 +67,6 @@ export interface IRefreshTokenPayload {
   userId: string;
 }
 
-// Reusable AuthRequest for all controllers
 export interface AuthRequest extends Request {
   user?: IJWTPayload;
 }

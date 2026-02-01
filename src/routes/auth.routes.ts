@@ -8,11 +8,12 @@ import {
   otpLimiter,
   loginLimiter,
   registrationLimiter,
+  emailLimiter,
 } from '../middleware/rateLimiter.middleware';
 
 const router = Router();
 
-// Send OTP
+// OTP Routes
 router.post(
   '/send-otp',
   otpLimiter,
@@ -22,7 +23,6 @@ router.post(
   AuthController.sendOTP
 );
 
-// Verify OTP (existing - kept for backward compatibility)
 router.post(
   '/verify-otp',
   authLimiter,
@@ -33,7 +33,6 @@ router.post(
   AuthController.verifyOTP
 );
 
-// Verify Firebase Token Only (DON'T save to DB)
 router.post(
   '/verify-firebase-token',
   authLimiter,
@@ -44,7 +43,7 @@ router.post(
   AuthController.verifyFirebaseTokenOnly
 );
 
-// ✅ Check if user phone exists (UPDATED - No strict validation)
+// Phone Check Routes
 router.post(
   '/check-phone',
   authLimiter,
@@ -60,7 +59,6 @@ router.post(
   AuthController.checkUserPhone
 );
 
-// Check if Leader phone already exists
 router.post(
   '/check-leader-phone',
   authLimiter,
@@ -68,7 +66,6 @@ router.post(
   AuthController.checkLeaderPhone
 );
 
-// Check if Sabhasadh exists in other app
 router.post(
   '/check-sabhasadh',
   authLimiter,
@@ -76,137 +73,67 @@ router.post(
   AuthController.checkSabhasadhPhone
 );
 
-// Complete Registration (Save all data to DB on agreement)
+// Email Routes
 router.post(
-  '/complete-registration',
-  authLimiter,
+  '/send-email-login-link',
+  emailLimiter,
   ValidatorMiddleware.validate([
-    body('phone').isString().trim(),
-    body('firebase_uid').isString().notEmpty(),
-    body('user_data').isObject(),
-    body('pin_hash').isString().notEmpty(),
-    body('encrypted_recovery_key').isString().notEmpty(),
-    body('recovery_key_salt').isString().notEmpty(),
-    body('agreement_accepted').isBoolean(),
+    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
   ]),
-  AuthController.completeRegistration
+  AuthController.sendEmailLoginLink
 );
 
-// Register Leader with Vibhag Creation
 router.post(
-  '/register-leader',
-  registrationLimiter,
-  ValidatorMiddleware.validate([
-    body('firebase_uid').isString().notEmpty().withMessage('Firebase UID is required'),
-    body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
-    body('phone').isString().trim().notEmpty().withMessage('Phone is required'),
-    body('district').isString().trim().notEmpty().withMessage('District is required'),
-    body('village').isString().trim().notEmpty().withMessage('Village/Vibhag name is required'),
-    body('dob').isString().notEmpty().withMessage('Date of birth is required'),
-    body('gender').isIn(['male', 'female']).withMessage('Gender must be male or female'),
-    body('address').optional().isString(),
-    body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
-    body('encrypted_recovery_key').isString().notEmpty().withMessage('Recovery key is required'),
-    body('recovery_key_salt').isString().notEmpty().withMessage('Recovery key salt is required'),
-    body('agreement_accepted').isBoolean(),
-  ]),
-  AuthController.registerLeader
-);
-
-// Register Member to existing Vibhag
-router.post(
-  '/register-member',
-  registrationLimiter,
-  ValidatorMiddleware.validate([
-    body('firebase_uid').isString().notEmpty().withMessage('Firebase UID is required'),
-    body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
-    body('phone').isString().trim().notEmpty().withMessage('Phone is required'),
-    body('district').isString().trim().notEmpty().withMessage('District is required'),
-    body('village').isString().trim().notEmpty().withMessage('Village is required'),
-    body('dob').isString().notEmpty().withMessage('Date of birth is required'),
-    body('gender').isIn(['male', 'female']).withMessage('Gender must be male or female'),
-    body('registration_type')
-      .isIn(['sabhasadh', 'secretary', 'treasurer'])
-      .withMessage('Invalid registration type'),
-    body('vibhag_id').isString().notEmpty().withMessage('Vibhag ID is required'),
-    body('leader_id').isString().notEmpty().withMessage('Leader ID is required'),
-    body('address').optional().isString(),
-    body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
-    body('encrypted_recovery_key').isString().notEmpty().withMessage('Recovery key is required'),
-    body('recovery_key_salt').isString().notEmpty().withMessage('Recovery key salt is required'),
-    body('agreement_accepted').isBoolean(),
-  ]),
-  AuthController.registerMember
-);
-
-// Get available leaders in a location
-router.post(
-  '/get-leaders',
-  authLimiter,
-  ValidatorMiddleware.validate([
-    body('district').isString().trim().notEmpty().withMessage('District is required'),
-    body('village').isString().trim().notEmpty().withMessage('Village is required'),
-  ]),
-  AuthController.getAvailableLeaders
-);
-
-// Login with PIN
-router.post(
-  '/login',
+  '/login-email-password',
   loginLimiter,
   ValidatorMiddleware.validate([
-    body('phone').isString().trim().notEmpty().withMessage('Phone is required'),
+    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+  ]),
+  AuthController.loginWithEmailPassword
+);
+
+router.post(
+  '/register-email-password',
+  registrationLimiter,
+  ValidatorMiddleware.validate([
+    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+    body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
+    body('registration_type')
+      .isIn(['leader', 'sabhasadh', 'secretary', 'treasurer', 'founderChairman'])
+      .withMessage('Invalid registration type'),
+  ]),
+  AuthController.registerWithEmailPassword
+);
+
+// ✅ NEW: Chairman Registration Route
+router.post(
+  '/register-chairman',
+  registrationLimiter,
+  ValidatorMiddleware.validate([
+    body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
     body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
   ]),
-  AuthController.loginWithPin
+  AuthController.registerChairman
 );
 
-// Save agreement (protected)
+// Registration Routes
+router.post('/complete-registration', authLimiter, AuthController.completeRegistration);
+router.post('/register-leader', registrationLimiter, AuthController.registerLeader);
+router.post('/register-member', registrationLimiter, AuthController.registerMember);
+
+// Leader & Login Routes
+router.post('/get-leaders', authLimiter, AuthController.getAvailableLeaders);
+router.post('/login', loginLimiter, AuthController.loginWithPin);
+
+// Agreement & Recovery Routes
 router.post('/agreement', AuthMiddleware.authenticate, AuthController.saveAgreement);
+router.post('/recovery-key/save', AuthMiddleware.authenticate, AuthController.saveRecoveryKey);
+router.post('/recovery-key/recover', authLimiter, AuthController.recoverPasskey);
+router.post('/verify-recovery-passkey', authLimiter, AuthController.verifyRecoveryPasskey);
 
-// Save recovery key (protected)
-router.post(
-  '/recovery-key/save',
-  AuthMiddleware.authenticate,
-  ValidatorMiddleware.validate([body('recoveryKey').isString().isLength({ min: 12 })]),
-  AuthController.saveRecoveryKey
-);
-
-// Recover passkey (requires OTP verification)
-router.post(
-  '/recovery-key/recover',
-  authLimiter,
-  ValidatorMiddleware.validate([
-    body('phone').isString().trim(),
-    body('idToken').isString().notEmpty(),
-  ]),
-  AuthController.recoverPasskey
-);
-
-// Verify recovery passkey with phone
-router.post(
-  '/verify-recovery-passkey',
-  authLimiter,
-  ValidatorMiddleware.validate([
-    body('phone').isString().trim().notEmpty().withMessage('Phone number is required'),
-    body('recovery_passkey')
-      .isString()
-      .trim()
-      .isLength({ min: 24, max: 24 })
-      .withMessage('Recovery passkey must be 24 characters'),
-  ]),
-  AuthController.verifyRecoveryPasskey
-);
-
-// Verify session
-router.post(
-  '/verify-session',
-  authLimiter,
-  ValidatorMiddleware.validate([
-    body('user_id').isString().notEmpty(),
-    body('refresh_token').isString().notEmpty(),
-  ]),
-  AuthController.verifySession
-);
+// Session Routes
+router.post('/verify-session', authLimiter, AuthController.verifySession);
 
 export default router;
