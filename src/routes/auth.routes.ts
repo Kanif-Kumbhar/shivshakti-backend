@@ -93,6 +93,28 @@ router.post(
   AuthController.loginWithEmailPassword
 );
 
+// ✅ NEW: Email-only login (no PIN required)
+router.post(
+  '/login-email',
+  loginLimiter,
+  ValidatorMiddleware.validate([
+    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+  ]),
+  AuthController.loginWithEmailOnly
+);
+
+// ✅ NEW: Check and setup user for first-time email login
+router.post(
+  '/check-and-setup-user',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+  ]),
+  AuthController.checkAndSetupUser
+);
+
 router.post(
   '/register-email-password',
   registrationLimiter,
@@ -107,7 +129,7 @@ router.post(
   AuthController.registerWithEmailPassword
 );
 
-// ✅ NEW: Chairman Registration Route
+// ✅ Chairman Registration Route
 router.post(
   '/register-chairman',
   registrationLimiter,

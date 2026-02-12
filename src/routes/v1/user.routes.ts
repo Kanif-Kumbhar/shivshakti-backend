@@ -42,6 +42,22 @@ router.put(
   UserController.updateProfilePhoto
 );
 
+// ✅ NEW: Update documents route
+router.patch(
+  '/documents',
+  ValidatorMiddleware.validate([
+    body('photo_url').optional().isString().trim(),
+    body('photoUrl').optional().isString().trim(),
+    body('aadhaar_url').optional().isString().trim(),
+    body('aadhaarUrl').optional().isString().trim(),
+    body('pan_url').optional().isString().trim(),
+    body('panUrl').optional().isString().trim(),
+    body('agreement_accepted').optional().isBoolean(),
+    body('agreementAccepted').optional().isBoolean(),
+  ]),
+  UserController.updateDocuments
+);
+
 router.post(
   '/profile/change-pin',
   ValidatorMiddleware.validate([

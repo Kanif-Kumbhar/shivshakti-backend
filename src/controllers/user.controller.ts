@@ -46,54 +46,176 @@ export class UserController {
   }
 
   private static async transformUserWithSignedUrls(user: any): Promise<any> {
-    const photoPath = UserController.extractStoragePath(user.photo_url);
-    const aadhaarPath = UserController.extractStoragePath(user.aadhaar_url);
-    const panPath = UserController.extractStoragePath(user.pan_url);
+    try {
+      console.log('🔄 Transforming user data for:', user.full_name);
 
-    const [photoSignedUrl, aadhaarSignedUrl, panSignedUrl] = await Promise.all([
-      UserController.getSignedUrl(photoPath, 3600),
-      UserController.getSignedUrl(aadhaarPath, 3600),
-      UserController.getSignedUrl(panPath, 3600),
-    ]);
+      // Extract paths (will be null if URL is null/empty)
+      const photoPath = UserController.extractStoragePath(user.photo_url);
+      const aadhaarPath = UserController.extractStoragePath(user.aadhaar_url);
+      const panPath = UserController.extractStoragePath(user.pan_url);
 
-    return {
-      id: user.id,
-      user_id: user.id,
-      phone: user.phone,
-      firebase_uid: user.firebase_uid,
-      full_name: user.full_name,
-      name: user.full_name,
-      registration_type: user.registration_type,
-      work: user.registration_type,
-      address: user.address || null,
-      district: user.district || null,
-      village: user.village || null,
-      email: user.email || null,
-      dob: user.dob || null,
-      date_of_birth: user.dob || null,
-      gender: user.gender || null,
-      photo_url: photoSignedUrl,
-      photourl: photoSignedUrl,
-      aadhaar_url: aadhaarSignedUrl,
-      aadhaarurl: aadhaarSignedUrl,
-      pan_url: panSignedUrl,
-      panurl: panSignedUrl,
-      is_verified: user.is_verified || false,
-      verification_status: user.verification_status || 'pending',
-      verified_by: user.verified_by,
-      verified_at: user.verified_at,
-      verification_notes: user.verification_notes,
-      agreement_accepted: user.agreement_accepted || false,
-      agreement_accepted_at: user.agreement_accepted_at,
-      created_at: user.created_at,
-      createdat: user.created_at,
-      updated_at: user.updated_at,
-      last_login_at: user.last_login_at || null,
-      vibhag_id: user.vibhag_id || null,
-      vibhag_name: user.vibhag_name || null,
-      leader_id: user.leader_id || null,
-      leader_name: user.leader_name || null,
-    };
+      console.log('📂 Storage paths:', {
+        photo: photoPath ? 'exists' : 'null',
+        aadhaar: aadhaarPath ? 'exists' : 'null',
+        pan: panPath ? 'exists' : 'null',
+      });
+
+      // ✅ Only get signed URLs for paths that exist
+      const [photoSignedUrl, aadhaarSignedUrl, panSignedUrl] = await Promise.all([
+        photoPath ? UserController.getSignedUrl(photoPath, 3600) : Promise.resolve(null),
+        aadhaarPath ? UserController.getSignedUrl(aadhaarPath, 3600) : Promise.resolve(null),
+        panPath ? UserController.getSignedUrl(panPath, 3600) : Promise.resolve(null),
+      ]);
+
+      console.log('✅ Signed URLs generated successfully');
+
+      return {
+        id: user.id,
+        user_id: user.id,
+        phone: user.phone,
+        firebase_uid: user.firebase_uid,
+        full_name: user.full_name,
+        name: user.full_name,
+        registration_type: user.registration_type,
+        work: user.registration_type,
+        address: user.address || null,
+        district: user.district || null,
+        village: user.village || null,
+        email: user.email || null,
+        dob: user.dob || null,
+        date_of_birth: user.dob || null,
+        gender: user.gender || null,
+        photo_url: photoSignedUrl || user.photo_url || null,
+        photourl: photoSignedUrl || user.photo_url || null,
+        aadhaar_url: aadhaarSignedUrl || user.aadhaar_url || null,
+        aadhaarurl: aadhaarSignedUrl || user.aadhaar_url || null,
+        pan_url: panSignedUrl || user.pan_url || null,
+        panurl: panSignedUrl || user.pan_url || null,
+        is_verified: user.is_verified || false,
+        verification_status: user.verification_status || 'pending',
+        verified_by: user.verified_by || null,
+        verified_at: user.verified_at || null,
+        verification_notes: user.verification_notes || null,
+        agreement_accepted: user.agreement_accepted || false,
+        agreement_accepted_at: user.agreement_accepted_at || null,
+        pin_hash: user.pin_hash || null, // ✅ IMPORTANT: Include pin_hash for login flow
+        created_at: user.created_at,
+        createdat: user.created_at,
+        updated_at: user.updated_at,
+        last_login_at: user.last_login_at || null,
+        vibhag_id: user.vibhag_id || null,
+        vibhag_name: user.vibhag_name || null,
+        leader_id: user.leader_id || null,
+        leader_name: user.leader_name || null,
+      };
+    } catch (error: any) {
+      console.error('❌ Transform user error:', error);
+      console.error('Stack:', error.stack);
+
+      // ✅ Fallback: Return basic user data if transformation fails
+      return {
+        id: user.id,
+        user_id: user.id,
+        phone: user.phone,
+        firebase_uid: user.firebase_uid,
+        full_name: user.full_name,
+        name: user.full_name,
+        registration_type: user.registration_type,
+        email: user.email || null,
+        photo_url: user.photo_url || null,
+        photourl: user.photo_url || null,
+        aadhaar_url: user.aadhaar_url || null,
+        aadhaarurl: user.aadhaar_url || null,
+        pan_url: user.pan_url || null,
+        panurl: user.pan_url || null,
+        agreement_accepted: user.agreement_accepted || false,
+        pin_hash: user.pin_hash || null,
+        vibhag_id: user.vibhag_id || null,
+        leader_id: user.leader_id || null,
+      };
+    }
+  }
+
+  static async updateDocuments(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const userId = authReq.user.userId;
+
+      console.log('═══════════════════════════════════');
+      console.log('📄 UPDATE DOCUMENTS');
+      console.log('User ID:', userId);
+      console.log('Body:', req.body);
+      console.log('═══════════════════════════════════');
+
+      // Extract document URLs (support both naming conventions)
+      const photoUrl = req.body.photo_url || req.body.photoUrl;
+      const aadhaarUrl = req.body.aadhaar_url || req.body.aadhaarUrl;
+      const panUrl = req.body.pan_url || req.body.panUrl;
+      const agreementAccepted = req.body.agreement_accepted ?? req.body.agreementAccepted;
+
+      // Build update object
+      const updateData: any = {
+        updated_at: new Date().toISOString(),
+      };
+
+      if (photoUrl) {
+        updateData.photo_url = photoUrl;
+      }
+
+      if (aadhaarUrl) {
+        updateData.aadhaar_url = aadhaarUrl;
+      }
+
+      if (panUrl) {
+        updateData.pan_url = panUrl;
+      }
+
+      if (agreementAccepted !== undefined) {
+        updateData.agreement_accepted = agreementAccepted;
+        if (agreementAccepted) {
+          updateData.agreement_accepted_at = new Date().toISOString();
+        }
+      }
+
+      console.log('📝 Update data:', updateData);
+
+      // Update user in database
+      const { data: updatedUser, error } = await supabase
+        .from('users')
+        .update(updateData)
+        .eq('id', userId)
+        .is('deleted_at', null)
+        .select()
+        .single();
+
+      if (error) {
+        console.error('❌ Database error:', error);
+        ApiResponse.error(res, `Failed to update documents: ${error.message}`, 500);
+        return;
+      }
+
+      if (!updatedUser) {
+        console.error('❌ User not found');
+        ApiResponse.error(res, 'User not found', 404);
+        return;
+      }
+
+      console.log('✅ Documents updated successfully');
+
+      // Transform user data with signed URLs
+      const transformedUser = await UserController.transformUserWithSignedUrls(updatedUser);
+
+      ApiResponse.success(res, transformedUser, 'Documents updated successfully');
+    } catch (error: any) {
+      console.error('❌ Update documents error:', error);
+      ApiResponse.error(res, `Failed to update documents: ${error.message}`, 500);
+    }
   }
 
   // ========================================
@@ -104,7 +226,13 @@ export class UserController {
     try {
       const authReq = req as AuthRequest;
 
+      console.log('═══════════════════════════════════');
+      console.log('📥 GET PROFILE REQUEST');
+      console.log('Auth user:', authReq.user);
+      console.log('═══════════════════════════════════');
+
       if (!authReq.user) {
+        console.error('❌ No user in request');
         ApiResponse.error(res, 'Unauthorized', 401);
         return;
       }
@@ -112,6 +240,8 @@ export class UserController {
       const requestedUserId = (req.query.user_id || req.query.userId) as string | undefined;
       const authenticatedUserId = authReq.user.userId;
       const targetUserId = requestedUserId || authenticatedUserId;
+
+      console.log('🔍 Target user ID:', targetUserId);
 
       // Authorization check for cross-user access
       if (requestedUserId && requestedUserId !== authenticatedUserId) {
@@ -122,6 +252,7 @@ export class UserController {
           .single();
 
         if (authError || !authUser) {
+          console.error('❌ Auth user lookup failed:', authError);
           ApiResponse.error(res, 'Unauthorized', 401);
           return;
         }
@@ -133,28 +264,28 @@ export class UserController {
           .single();
 
         if (targetError || !targetUser) {
+          console.error('❌ Target user lookup failed:', targetError);
           ApiResponse.error(res, 'User not found', 404);
           return;
         }
 
-        // ✅ Allow if:
-        // 1. User is a leader, OR
-        // 2. Both users are in the same vibhag (can view each other)
         const isLeader = authUser.registration_type === 'leader';
         const sameVibhag = authUser.vibhag_id && authUser.vibhag_id === targetUser.vibhag_id;
 
         if (!isLeader && !sameVibhag) {
+          console.error('❌ Unauthorized: Different vibhag');
           ApiResponse.error(res, 'Unauthorized: Can only view profiles in your group', 403);
           return;
         }
 
-        // If leader, check if target is in their vibhag
         if (isLeader && targetUser.vibhag_id !== authUser.vibhag_id) {
+          console.error('❌ Unauthorized: Leader different vibhag');
           ApiResponse.error(res, 'Unauthorized: Can only view members in your vibhag', 403);
           return;
         }
       }
 
+      console.log('🔍 Fetching user from database...');
       const { data: user, error } = await supabase
         .from('users')
         .select('*')
@@ -163,17 +294,23 @@ export class UserController {
         .single();
 
       if (error) {
+        console.error('❌ Database error:', error);
         ApiResponse.error(res, `Database error: ${error.message}`, 500);
         return;
       }
 
       if (!user) {
+        console.error('❌ User not found');
         ApiResponse.error(res, 'User not found', 404);
         return;
       }
 
+      console.log('✅ User found:', user.full_name);
+
+      // ✅ Vibhag data
       let vibhagData = null;
       if (user.vibhag_id) {
+        console.log('🔍 Fetching vibhag data...');
         const { data: vibhag } = await supabase
           .from('vibhags')
           .select('id, vibhag_name, district')
@@ -181,10 +318,13 @@ export class UserController {
           .single();
 
         vibhagData = vibhag;
+        console.log('✅ Vibhag data loaded');
       }
 
+      // ✅ Leader data
       let leaderData = null;
       if (user.leader_id) {
+        console.log('🔍 Fetching leader data...');
         const { data: leader } = await supabase
           .from('users')
           .select('id, full_name, phone, photo_url')
@@ -192,29 +332,49 @@ export class UserController {
           .single();
 
         leaderData = leader;
+        console.log('✅ Leader data loaded');
       }
 
-      const profileData = await UserController.transformUserWithSignedUrls(user);
+      // ✅ Transform user data with signed URLs (with error handling)
+      console.log('🔄 Transforming user data...');
+      let profileData;
+      try {
+        profileData = await UserController.transformUserWithSignedUrls(user);
+        console.log('✅ User data transformed');
+      } catch (transformError: any) {
+        console.error('⚠️ Transform error (non-fatal):', transformError.message);
+        // Fallback to basic user data if transform fails
+        profileData = { ...user };
+      }
 
+      // Add vibhag info
       if (vibhagData) {
         profileData.vibhag_name = vibhagData.vibhag_name;
         profileData.vibhag_district = vibhagData.district;
       }
 
+      // Add leader info
       if (leaderData) {
         profileData.leader_name = leaderData.full_name;
         profileData.leader_phone = leaderData.phone;
 
-        // Add leader photo URL
-        const leaderPhotoPath = UserController.extractStoragePath(leaderData.photo_url);
-        const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath, 3600);
-        profileData.leader_photo_url = leaderPhotoUrl;
-        profileData.leaderPhotoUrl = leaderPhotoUrl;
+        try {
+          const leaderPhotoPath = UserController.extractStoragePath(leaderData.photo_url);
+          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath, 3600);
+          profileData.leader_photo_url = leaderPhotoUrl;
+          profileData.leaderPhotoUrl = leaderPhotoUrl;
+        } catch (photoError: any) {
+          console.error('⚠️ Leader photo URL error (non-fatal):', photoError.message);
+          profileData.leader_photo_url = leaderData.photo_url;
+          profileData.leaderPhotoUrl = leaderData.photo_url;
+        }
       }
 
+      console.log('✅ Profile fetch successful');
       ApiResponse.success(res, profileData, 'Profile fetched successfully');
     } catch (error: any) {
-      console.error('Profile fetch error:', error);
+      console.error('❌ Profile fetch error:', error);
+      console.error('Error stack:', error.stack);
       ApiResponse.error(res, `Failed to fetch profile: ${error.message}`, 500);
     }
   }

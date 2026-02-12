@@ -14,6 +14,9 @@ interface AuthRequest extends Request {
 }
 
 export class AuthMiddleware {
+  // =====================================================
+  // AUTHENTICATE - Verify JWT token
+  // =====================================================
   static async authenticate(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const authHeader = req.headers.authorization;
@@ -32,6 +35,9 @@ export class AuthMiddleware {
     }
   }
 
+  // =====================================================
+  // REQUIRE ROLE - Check if user has required role
+  // =====================================================
   static requireRole(...allowedRoles: string[]) {
     return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
@@ -85,6 +91,9 @@ export class AuthMiddleware {
     };
   }
 
+  // =====================================================
+  // CHECK ROLE - Verify user has specific registration type
+  // =====================================================
   static checkRole(...allowedRoles: RegistrationType[]) {
     return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
       try {
@@ -104,6 +113,119 @@ export class AuthMiddleware {
         if (error || !user || !allowedRoles.includes(user.registration_type as RegistrationType)) {
           ApiResponse.error(res, 'Insufficient permissions', 403);
           return;
+        }
+
+        next();
+      } catch (error) {
+        ApiResponse.error(res, 'Authorization failed', 500);
+      }
+    };
+  }
+
+  // =====================================================
+  // NEW: CHECK HIERARCHY LEVEL - Verify user's hierarchy
+  // =====================================================
+  static checkHierarchyLevel(minLevel: number) {
+    return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const authReq = req as AuthRequest;
+
+        if (!authReq.user) {
+          ApiResponse.error(res, 'Unauthorized', 401);
+          return;
+        }
+
+        const { data: user, error } = await supabase
+          .from('users')
+          .select('hierarchy_level, registration_type, is_active')
+          .eq('id', authReq.user.userId)
+          .single();
+
+        if (error || !user) {
+          ApiResponse.error(res, 'User not found', 404);
+          return;
+        }
+
+        if (!user.is_active) {
+          ApiResponse.error(res, 'Account is not active', 403);
+          return;
+        }
+
+        if (user.hierarchy_level < minLevel) {
+          ApiResponse.error(
+            res,
+            `Access denied. This endpoint requires hierarchy level ${minLevel} or above. Your level: ${user.hierarchy_level}`,
+            403
+          );
+          return;
+        }
+
+        next();
+      } catch (error) {
+        ApiResponse.error(res, 'Authorization failed', 500);
+      }
+    };
+  }
+
+  // =====================================================
+  // NEW: CAN CREATE USER - Check if user can create specific role
+  // =====================================================
+  static canCreateUser() {
+    return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+      try {
+        const authReq = req as AuthRequest;
+        const { registration_type } = req.body;
+
+        if (!authReq.user) {
+          ApiResponse.error(res, 'Unauthorized', 401);
+          return;
+        }
+
+        if (!registration_type) {
+          ApiResponse.error(res, 'Registration type is required', 400);
+          return;
+        }
+
+        const { data: superior, error } = await supabase
+          .from('users')
+          .select('hierarchy_level, registration_type')
+          .eq('id', authReq.user.userId)
+          .single();
+
+        if (error || !superior) {
+          ApiResponse.error(res, 'Superior user not found', 404);
+          return;
+        }
+
+        // Get target user hierarchy level
+        const hierarchyLevel = await supabase.rpc('calculate_hierarchy_level', {
+          reg_type: registration_type,
+        });
+
+        const targetLevel = hierarchyLevel.data || 0;
+
+        // Check if Chairman or CTO (can create same level)
+        const canCreateSameLevel =
+          superior.registration_type === 'founderChairman' || superior.registration_type === 'cto';
+
+        if (canCreateSameLevel) {
+          if (targetLevel > superior.hierarchy_level) {
+            ApiResponse.error(
+              res,
+              `You can only create users at your level (${superior.hierarchy_level}) or below`,
+              403
+            );
+            return;
+          }
+        } else {
+          if (targetLevel >= superior.hierarchy_level) {
+            ApiResponse.error(
+              res,
+              `You can only create users below your level (${superior.hierarchy_level})`,
+              403
+            );
+            return;
+          }
         }
 
         next();
