@@ -16,6 +16,7 @@ import attendanceRoutes from './routes/v1/attendance.routes';
 import { logger } from './utils/logger.util';
 import enquiryRoutes from './routes/v1/enquiry.routes';
 import grievanceRoutes from './routes/v1/grievance.routes';
+import hierarchyRoutes from './routes/v1/hierarchy.routes';
 
 const app: Application = express();
 
@@ -101,6 +102,7 @@ app.use('/api/v1/shifts', shiftRoutes);
 app.use('/api/v1/attendance', attendanceRoutes);
 app.use('/api/v1/enquiries', enquiryRoutes);
 app.use('/api/v1/grievances', grievanceRoutes);
+app.use('/api/v1/hierarchy', hierarchyRoutes);
 
 // ✅ Development route logging
 if (CONFIG.NODE_ENV === 'development') {

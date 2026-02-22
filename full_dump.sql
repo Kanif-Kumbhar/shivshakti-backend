@@ -580,25 +580,19 @@ CREATE OR REPLACE FUNCTION "public"."generate_enquiry_number"() RETURNS "trigger
     LANGUAGE "plpgsql" SECURITY DEFINER
     AS $$
 DECLARE
-  year_code varchar(2);
-  month_code varchar(2);
-  sequence_num varchar(6);
-  counter integer;
+    day_month text;
+    suffix text;
 BEGIN
-  -- Get year and month codes
-  year_code := TO_CHAR(NOW(), 'YY');
-  month_code := TO_CHAR(NOW(), 'MM');
+    -- Get DDMM (e.g., 2602 for 26th Feb)
+    day_month := to_char(now(), 'DDMM');
+    
+    -- Generate 4 distinct random chars (hex)
+    suffix :=  upper(substring(md5(random()::text), 1, 4));
   
-  -- Get count of enquiries this month
-  SELECT COUNT(*) + 1 INTO counter
-  FROM public.business_enquiries
-  WHERE TO_CHAR(created_at, 'YYMM') = year_code || month_code;
+    -- Format: 2602-4FCB
+    NEW.enquiry_number := day_month || '-' || suffix;
   
-  -- Format: ENQ-YYMM-000001
-  sequence_num := LPAD(counter::text, 6, '0');
-  NEW.enquiry_number := 'ENQ-' || year_code || month_code || '-' || sequence_num;
-  
-  RETURN NEW;
+    RETURN NEW;
 END;
 $$;
 
@@ -2249,6 +2243,26 @@ CREATE TABLE IF NOT EXISTS "public"."grievances" (
 ALTER TABLE "public"."grievances" OWNER TO "postgres";
 
 
+CREATE OR REPLACE VIEW "public"."leader_enquiries_view" AS
+ SELECT "be"."id",
+    "be"."enquiry_number",
+    "be"."customer_name",
+    "be"."customer_mobile",
+    "be"."customer_address",
+    "be"."service_type",
+    "be"."status",
+    "be"."created_at",
+    "be"."vibhag_id",
+    "be"."submitted_by",
+    "u"."full_name" AS "submitted_by_name",
+    "u"."phone" AS "submitted_by_phone"
+   FROM ("public"."business_enquiries" "be"
+     JOIN "public"."users" "u" ON (("be"."submitted_by" = "u"."id")));
+
+
+ALTER VIEW "public"."leader_enquiries_view" OWNER TO "postgres";
+
+
 CREATE TABLE IF NOT EXISTS "public"."meeting_attendance" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
     "meeting_id" "uuid" NOT NULL,
@@ -3283,6 +3297,10 @@ CREATE OR REPLACE TRIGGER "meeting_minutes_updated_at" BEFORE UPDATE ON "public"
 
 
 
+CREATE OR REPLACE TRIGGER "set_enquiry_number" BEFORE INSERT ON "public"."business_enquiries" FOR EACH ROW EXECUTE FUNCTION "public"."generate_enquiry_number"();
+
+
+
 CREATE OR REPLACE TRIGGER "trigger_business_enquiries_updated_at" BEFORE UPDATE ON "public"."business_enquiries" FOR EACH ROW EXECUTE FUNCTION "public"."update_updated_at_column"();
 
 
@@ -3617,6 +3635,24 @@ CREATE POLICY "Leaders can update grievances" ON "public"."grievances" FOR UPDAT
 
 
 
+CREATE POLICY "Leaders can view vibhag enquiries" ON "public"."business_enquiries" FOR SELECT USING (("vibhag_id" IN ( SELECT "users"."vibhag_id"
+   FROM "public"."users"
+  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."registration_type" = 'leader'::"public"."registration_type_enum")))));
+
+
+
+CREATE POLICY "Sabhasadh can insert enquiries" ON "public"."business_enquiries" FOR INSERT WITH CHECK (("submitted_by" = ( SELECT "users"."id"
+   FROM "public"."users"
+  WHERE ("users"."firebase_uid" = ("auth"."uid"())::"text"))));
+
+
+
+CREATE POLICY "Sabhasadh can view own enquiries" ON "public"."business_enquiries" FOR SELECT USING (("submitted_by" IN ( SELECT "users"."id"
+   FROM "public"."users"
+  WHERE ("users"."firebase_uid" = ("auth"."uid"())::"text"))));
+
+
+
 CREATE POLICY "Top management can delete meeting minutes" ON "public"."meeting_minutes" FOR DELETE TO "authenticated" USING ((EXISTS ( SELECT 1
    FROM "public"."users"
   WHERE (("users"."id" = "auth"."uid"()) AND ("users"."hierarchy_level" <= 2)))));
@@ -3826,14 +3862,6 @@ CREATE POLICY "users_can_view_subordinates" ON "public"."users" FOR SELECT USING
    FROM "public"."get_current_user_info"() "get_current_user_info"("user_id", "firebase_uid", "registration_type", "vibhag_id", "superior_id"))) AND (EXISTS ( SELECT 1
    FROM "public"."get_current_user_info"() "get_current_user_info"("user_id", "firebase_uid", "registration_type", "vibhag_id", "superior_id")
   WHERE ("get_current_user_info"."registration_type" = 'leader'::"text"))))));
-
-
-
-CREATE POLICY "users_manage_enquiries" ON "public"."business_enquiries" USING ((("submitted_by" = ( SELECT "users"."id"
-   FROM "public"."users"
-  WHERE ("users"."firebase_uid" = ("auth"."uid"())::"text"))) OR (EXISTS ( SELECT 1
-   FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."hierarchy_level" >= 2))))));
 
 
 
@@ -4411,6 +4439,12 @@ GRANT ALL ON TABLE "public"."business_enquiries" TO "service_role";
 GRANT ALL ON TABLE "public"."grievances" TO "anon";
 GRANT ALL ON TABLE "public"."grievances" TO "authenticated";
 GRANT ALL ON TABLE "public"."grievances" TO "service_role";
+
+
+
+GRANT ALL ON TABLE "public"."leader_enquiries_view" TO "anon";
+GRANT ALL ON TABLE "public"."leader_enquiries_view" TO "authenticated";
+GRANT ALL ON TABLE "public"."leader_enquiries_view" TO "service_role";
 
 
 

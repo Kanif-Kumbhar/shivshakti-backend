@@ -1,0 +1,136 @@
+import { Request, Response } from 'express';
+import { supabase } from '../config/supabase.config';
+
+export class HierarchyController {
+  
+  // GET /api/v1/hierarchy/overview
+  // Returns aggregated stats for the Organization Overview Dashboard
+  static async getOverview(req: Request, res: Response): Promise<void> {
+    try {
+      console.log('📊 Fetching Organization Overview Stats...');
+
+      // Run queries in parallel for efficiency
+      const [
+        totalMembersRes,
+        activeMembersRes,
+        totalLeadersRes,
+        pendingApprovalsRes,
+        totalVibhagsRes
+      ] = await Promise.all([
+        // Total Sabhasadh Members
+        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').is('deleted_at', null),
+        // Active Members
+        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').eq('is_active', true).is('deleted_at', null),
+        // Total Leaders (Level 0 and up, excluding Sabhasadh)
+        supabase.from('users').select('*', { head: true, count: 'exact' }).neq('registration_type', 'sabhasadh').is('deleted_at', null),
+        // Pending Approvals (Status pending)
+        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('verification_status', 'pending').is('deleted_at', null),
+        // Total Vibhags
+        supabase.from('vibhags').select('*', { head: true, count: 'exact' }).is('deleted_at', null)
+      ]);
+
+      const stats = {
+        total_members: totalMembersRes.count || 0,
+        active_members: activeMembersRes.count || 0,
+        total_leaders: totalLeadersRes.count || 0,
+        pending_approvals: pendingApprovalsRes.count || 0,
+        total_vibhags: totalVibhagsRes.count || 0,
+      };
+
+      console.log('✅ Organization Stats retrieved:', stats);
+
+      res.status(200).json({
+        success: true,
+        data: stats,
+      });
+
+    } catch (error: any) {
+      console.error('❌ Error fetching hierarchy overview:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
+  // GET /api/v1/hierarchy/level/:levelId
+  // Returns a paginated list of users at a specific hierarchy level
+  static async getLevelMembers(req: Request, res: Response): Promise<void> {
+    try {
+      const levelId = parseInt(req.params.levelId, 10);
+      const page = parseInt(req.query.page as string) || 1;
+      const limit = parseInt(req.query.limit as string) || 20;
+      const status = req.query.status as string; // 'pending', 'approved', 'rejected'
+      
+      const offset = (page - 1) * limit;
+
+      console.log(`📋 Fetching level ${levelId} members (Page ${page}, Limit ${limit}, Status: ${status || 'all'})`);
+
+      if (isNaN(levelId) || levelId < 0 || levelId > 7) {
+        res.status(400).json({ success: false, error: 'Invalid hierarchy level' });
+        return;
+      }
+
+      // Build Query
+      let query = supabase
+        .from('users')
+        .select(`
+          id,
+          firebase_uid,
+          full_name,
+          phone,
+          registration_type,
+          hierarchy_level,
+          state,
+          division,
+          zone,
+          cluster,
+          mini_cluster,
+          village,
+          is_active,
+          verification_status,
+          photo_url,
+          created_at
+        `, { count: 'exact' })
+        .eq('hierarchy_level', levelId)
+        .is('deleted_at', null);
+
+      if (status) {
+         query = query.eq('verification_status', status);
+      }
+
+      // Pagination
+      query = query.range(offset, offset + limit - 1).order('created_at', { ascending: false });
+
+      const { data: members, count, error } = await query;
+
+      if (error) {
+        throw error;
+      }
+
+      // If Level 0, we might want to also fetch Vibhag information for leaders
+      // We'll keep it simple for now, relying on the client to map `village` or `vibhag_id`.
+
+      res.status(200).json({
+        success: true,
+        data: {
+          members: members || [],
+          pagination: {
+            page,
+            limit,
+            total: count || 0,
+            has_more: count ? offset + members.length < count : false,
+          }
+        },
+      });
+
+    } catch (error: any) {
+      console.error('❌ Error fetching hierarchy level members:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
+}
