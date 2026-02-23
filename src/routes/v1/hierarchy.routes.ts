@@ -38,4 +38,11 @@ router.get(
   HierarchyController.getLevelMembers
 );
 
+// Get organizational units (clusters, mini clusters, vibhags)
+router.get(
+  '/units',
+  requireTopManagement,
+  HierarchyController.getUnits
+);
+
 export default router;

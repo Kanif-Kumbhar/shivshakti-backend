@@ -229,6 +229,22 @@ export class AuthController {
 
       console.log('Database user ID:', userId);
 
+      // Check status
+      if (user && (user.account_status === 'SUSPENDED' || user.account_status === 'BANNED' || !user.is_active)) {
+        console.log(`❌ Login blocked -> Status: ${user.account_status}`);
+        let reason = 'Administrator action.';
+        if (user.verification_notes && user.verification_notes.includes('Reason:')) {
+          const parts = user.verification_notes.split('Reason:');
+          reason = parts[parts.length - 1].split('\n')[0].trim();
+        }
+        res.status(403).json({
+          success: false,
+          error: `Your account has been ${user.account_status ? user.account_status.toLowerCase() : 'deactivated'}.\nReason: ${reason}`,
+          account_status: user.account_status || 'INACTIVE'
+        });
+        return;
+      }
+
       // Generate tokens
       const accessToken = JWTUtil.generateAccessToken(userId, user?.phone, email, 'email');
 
@@ -489,6 +505,21 @@ export class AuthController {
         firebase_uid: existingUser.firebase_uid,
       });
 
+      // Check status
+      if (existingUser.account_status === 'SUSPENDED' || existingUser.account_status === 'BANNED' || !existingUser.is_active) {
+        let reason = 'Administrator action.';
+        if (existingUser.verification_notes && existingUser.verification_notes.includes('Reason:')) {
+          const parts = existingUser.verification_notes.split('Reason:');
+          reason = parts[parts.length - 1].split('\n')[0].trim();
+        }
+        res.status(403).json({
+          success: false,
+          error: `Your account has been ${existingUser.account_status ? existingUser.account_status.toLowerCase() : 'deactivated'}.\nReason: ${reason}`,
+          account_status: existingUser.account_status || 'INACTIVE'
+        });
+        return;
+      }
+
       // ✅ STEP 4: Check if user has Supabase account
       let supabaseUser = null;
       try {
@@ -729,7 +760,7 @@ export class AuthController {
         .insert({
           firebase_uid,
           full_name,
-          phone: phone || null,
+          phone: phone || `NO_PHONE_${email || Date.now()}`,
           email: email || null,
           registration_type: 'founderChairman',
           hierarchy_level: 7,
@@ -923,7 +954,7 @@ export class AuthController {
         .insert({
           firebase_uid,
           full_name,
-          phone: phone || null,
+          phone: phone || `NO_PHONE_${email || Date.now()}`,
           email: email || null,
           registration_type: 'leader',
           district,
@@ -1091,7 +1122,7 @@ export class AuthController {
         .insert({
           firebase_uid,
           full_name,
-          phone: phone || null,
+          phone: phone || `NO_PHONE_${email || Date.now()}`,
           email: email || null,
           registration_type,
           district,
@@ -1324,7 +1355,7 @@ export class AuthController {
           .insert({
             firebase_uid: tempFirebaseUid,
             full_name,
-            phone: phone || null,
+            phone: phone || `NO_PHONE_${email || Date.now()}`,
             email: email || null,
             registration_type,
             hierarchy_level: userHierarchyLevel,
@@ -1448,7 +1479,7 @@ export class AuthController {
         .insert({
           firebase_uid: tempFirebaseUid,
           full_name,
-          phone: phone || null,
+          phone: phone || `NO_PHONE_${email || Date.now()}`,
           email: email || null,
           registration_type,
           hierarchy_level: userHierarchyLevel,
@@ -1708,6 +1739,7 @@ export class AuthController {
             phone: leader.phone,
             is_verified: leader.is_verified,
             vibhag_id: vibhag.id,
+            vibhag_verification_status: vibhag.verification_status,
           },
         ],
       });
@@ -1775,7 +1807,7 @@ export class AuthController {
         .from('users')
         .insert({
           firebase_uid,
-          phone: phone || null,
+          phone: phone || `NO_PHONE_${email || Date.now()}`,
           email: email || null,
           registration_type,
           full_name,
@@ -1850,8 +1882,17 @@ export class AuthController {
         return;
       }
 
-      if (!user.is_active) {
-        res.status(403).json({ success: false, error: 'Account is inactive' });
+      if (user.account_status === 'SUSPENDED' || user.account_status === 'BANNED' || !user.is_active) {
+        let reason = 'Administrator action.';
+        if (user.verification_notes && user.verification_notes.includes('Reason:')) {
+          const parts = user.verification_notes.split('Reason:');
+          reason = parts[parts.length - 1].split('\n')[0].trim();
+        }
+        res.status(403).json({
+          success: false,
+          error: `Your account has been ${user.account_status ? user.account_status.toLowerCase() : 'deactivated'}.\nReason: ${reason}`,
+          account_status: user.account_status || 'INACTIVE'
+        });
         return;
       }
 
@@ -1925,6 +1966,20 @@ export class AuthController {
         .single();
 
       if (user) {
+        if (user.account_status === 'SUSPENDED' || user.account_status === 'BANNED' || !user.is_active) {
+          let reason = 'Administrator action.';
+          if (user.verification_notes && user.verification_notes.includes('Reason:')) {
+            const parts = user.verification_notes.split('Reason:');
+            reason = parts[parts.length - 1].split('\n')[0].trim();
+          }
+          res.status(403).json({
+            success: false,
+            error: `Your account has been ${user.account_status ? user.account_status.toLowerCase() : 'deactivated'}.\nReason: ${reason}`,
+            account_status: user.account_status || 'INACTIVE'
+          });
+          return;
+        }
+
         const accessToken = JWTUtil.generateAccessToken(user.id, phone);
         const refreshToken = JWTUtil.generateRefreshToken(user.id);
 

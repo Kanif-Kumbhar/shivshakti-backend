@@ -62,9 +62,11 @@ export class HierarchyController {
       const limit = parseInt(req.query.limit as string) || 20;
       const status = req.query.status as string; // 'pending', 'approved', 'rejected'
       
+      const unitId = req.query.unitId as string;
+
       const offset = (page - 1) * limit;
 
-      console.log(`📋 Fetching level ${levelId} members (Page ${page}, Limit ${limit}, Status: ${status || 'all'})`);
+      console.log(`📋 Fetching level ${levelId} members (Page ${page}, Limit ${limit}, Status: ${status || 'all'}, Unit: ${unitId || 'all'})`);
 
       if (isNaN(levelId) || levelId < 0 || levelId > 7) {
         res.status(400).json({ success: false, error: 'Invalid hierarchy level' });
@@ -90,13 +92,20 @@ export class HierarchyController {
           is_active,
           verification_status,
           photo_url,
-          created_at
+          created_at,
+          organizational_unit_id,
+          vibhag_id
         `, { count: 'exact' })
         .eq('hierarchy_level', levelId)
         .is('deleted_at', null);
 
       if (status) {
          query = query.eq('verification_status', status);
+      }
+
+      if (unitId) {
+         // Users might be linked to unit via `organizational_unit_id` or `vibhag_id` (if it's a vibhag)
+         query = query.or(`organizational_unit_id.eq.${unitId},vibhag_id.eq.${unitId}`);
       }
 
       // Pagination
@@ -126,6 +135,49 @@ export class HierarchyController {
 
     } catch (error: any) {
       console.error('❌ Error fetching hierarchy level members:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
+  // GET /api/v1/hierarchy/units
+  // Returns organizational units, optionally filtered by level and parentId
+  static async getUnits(req: Request, res: Response): Promise<void> {
+    try {
+      const level = parseInt(req.query.level as string, 10);
+      const parentId = req.query.parentId as string;
+
+      console.log(`🏢 Fetching organizational units (Level: ${isNaN(level) ? 'all' : level}, Parent: ${parentId || 'none'})`);
+
+      let query = supabase
+        .from('organizational_units')
+        .select('*')
+        .is('deleted_at', null)
+        .order('unit_name', { ascending: true });
+
+      if (!isNaN(level)) {
+        query = query.eq('hierarchy_level', level);
+      }
+
+      if (parentId) {
+        query = query.eq('parent_id', parentId);
+      }
+
+      const { data: units, error } = await query;
+
+      if (error) {
+        throw error;
+      }
+
+      res.status(200).json({
+        success: true,
+        data: units || [],
+      });
+
+    } catch (error: any) {
+      console.error('❌ Error fetching organizational units:', error);
       res.status(500).json({
         success: false,
         error: error.message || 'Internal server error',

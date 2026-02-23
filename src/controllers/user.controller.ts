@@ -109,6 +109,7 @@ export class UserController {
         vibhag_name: user.vibhag_name || null,
         leader_id: user.leader_id || null,
         leader_name: user.leader_name || null,
+        account_status: user.account_status || 'ACTIVE',
       };
     } catch (error: any) {
       console.error('❌ Transform user error:', error);
@@ -134,6 +135,7 @@ export class UserController {
         pin_hash: user.pin_hash || null,
         vibhag_id: user.vibhag_id || null,
         leader_id: user.leader_id || null,
+        account_status: user.account_status || 'ACTIVE',
       };
     }
   }
@@ -864,13 +866,13 @@ export class UserController {
         .from('users')
         .select('district, village, registration_type')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'groupLeaderAssistant'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
         return;
       }
 
@@ -891,7 +893,8 @@ export class UserController {
           photo_url,
           aadhaar_url,
           pan_url,
-          created_at
+          created_at,
+          account_status
         `,
           { count: 'exact' }
         )
@@ -1104,6 +1107,99 @@ export class UserController {
     }
   }
 
+  static async updateMemberStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const leaderId = authReq.user.userId;
+      const memberId = req.params.id;
+      const { status, reason } = req.body;
+
+      if (!memberId || !status) {
+        ApiResponse.error(res, 'Member ID and status are required', 400);
+        return;
+      }
+
+      const validStatuses = ['ACTIVE', 'SUSPENDED', 'BANNED'];
+      if (!validStatuses.includes(status.toUpperCase())) {
+        ApiResponse.error(res, 'Invalid status', 400);
+        return;
+      }
+
+      const { data: leader, error: leaderError } = await supabase
+        .from('users')
+        .select('registration_type, district, village, full_name')
+        .eq('id', leaderId)
+        .eq('registration_type', 'leader')
+        .eq('is_active', true)
+        .is('deleted_at', null)
+        .single();
+
+      if (leaderError || !leader) {
+        ApiResponse.error(res, 'Only Leaders can update member status', 403);
+        return;
+      }
+
+      const { data: member, error: memberError } = await supabase
+        .from('users')
+        .select('*')
+        .eq('id', memberId)
+        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer', 'groupLeaderAssistant'])
+        .eq('district', leader.district)
+        .eq('village', leader.village)
+        .is('deleted_at', null)
+        .single();
+
+      if (memberError || !member) {
+        ApiResponse.error(res, 'Member not found or not in your jurisdiction', 404);
+        return;
+      }
+
+      const isActive = status.toUpperCase() === 'ACTIVE';
+
+      const updateData: any = {
+        is_active: isActive,
+        account_status: status.toUpperCase(),
+        updated_at: new Date().toISOString(),
+      };
+
+      if (reason) {
+        let currentNotes = member.verification_notes || '';
+        if (currentNotes) currentNotes += '\n\n';
+        const action = status.toUpperCase() === 'ACTIVE' ? 'Reactivated' : status.toUpperCase() === 'SUSPENDED' ? 'Suspended' : 'Banned';
+        updateData.verification_notes = currentNotes + `${action} by Leader: ${leader.full_name}\nReason: ${reason}\nDate: ${new Date().toISOString()}`;
+      }
+
+      const { data: updatedMember, error: updateError } = await supabase
+        .from('users')
+        .update(updateData)
+        .eq('id', memberId)
+        .select()
+        .single();
+
+      if (updateError) {
+        console.error('Error updating member status:', updateError);
+        throw updateError;
+      }
+
+      const transformedMember = await UserController.transformUserWithSignedUrls(updatedMember);
+
+      ApiResponse.success(
+        res,
+        { member: transformedMember },
+        `Member status updated to ${status.toUpperCase()} successfully`
+      );
+    } catch (error: any) {
+      console.error('Update member status error:', error);
+      ApiResponse.error(res, `Failed to update member status: ${error.message}`, 500);
+    }
+  }
+
   static async getVerificationStats(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -1119,12 +1215,12 @@ export class UserController {
         .from('users')
         .select('district, village, registration_type')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'groupLeaderAssistant'])
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can access statistics', 403);
+        ApiResponse.error(res, 'Only Leaders or Assistants can access statistics', 403);
         return;
       }
 
@@ -1191,13 +1287,13 @@ export class UserController {
         .from('users')
         .select('district, village')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'groupLeaderAssistant'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
         return;
       }
 
@@ -1217,7 +1313,8 @@ export class UserController {
           village,
           photo_url,
           verified_at,
-          verified_by
+          verified_by,
+          account_status
         `,
           { count: 'exact' }
         )
@@ -1271,12 +1368,12 @@ export class UserController {
         .from('users')
         .select('district, village, registration_type')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'groupLeaderAssistant'])
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
         return;
       }
 

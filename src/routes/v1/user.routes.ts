@@ -88,25 +88,25 @@ router.get('/member/:userId', UserController.getMemberProfile);
 
 router.get(
   '/verification/pending',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
   UserController.getPendingMembers
 );
 
 router.get(
   '/verification/stats',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
   UserController.getVerificationStats
 );
 
 router.get(
   '/verification/approved',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
   UserController.getVerifiedMembers
 );
 
 router.get(
   '/verification/rejected',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
   UserController.getRejectedMembers
 );
 
@@ -131,6 +131,16 @@ router.post(
     body('rejectionReason').optional().isString().trim().isLength({ min: 10, max: 500 }),
   ]),
   UserController.rejectMember
+);
+
+router.put(
+  '/verification/status/:id',
+  AuthMiddleware.requireRole('leader'),
+  ValidatorMiddleware.validate([
+    body('status').isString().isIn(['ACTIVE', 'SUSPENDED', 'BANNED']),
+    body('reason').optional().isString().trim(),
+  ]),
+  UserController.updateMemberStatus
 );
 
 export default router;
