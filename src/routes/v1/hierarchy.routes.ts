@@ -45,4 +45,11 @@ router.get(
   HierarchyController.getUnits
 );
 
+// Verify or reject an organizational unit (vibhag)
+router.put(
+  '/units/:id/verify',
+  requireTopManagement,
+  HierarchyController.verifyUnit
+);
+
 export default router;

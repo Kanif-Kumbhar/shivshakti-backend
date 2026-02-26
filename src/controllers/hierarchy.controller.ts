@@ -185,4 +185,101 @@ export class HierarchyController {
     }
   }
 
+  // PUT /api/v1/hierarchy/units/:id/verify
+  // Allows top management (Chairman) to verify or reject an organizational unit.
+  // For level-0 units (Vibhags), this also syncs the `vibhags` table so that
+  // location_selection_screen can detect the verified status correctly.
+  static async verifyUnit(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const { status, notes } = req.body;
+
+      if (!id) {
+        res.status(400).json({ success: false, error: 'Unit ID is required' });
+        return;
+      }
+
+      const validStatuses = ['approved', 'rejected', 'pending'];
+      if (!status || !validStatuses.includes(status)) {
+        res.status(400).json({
+          success: false,
+          error: `Invalid status. Must be one of: ${validStatuses.join(', ')}`,
+        });
+        return;
+      }
+
+      // 1️⃣ Fetch the unit first so we know its level, name, and district
+      const { data: existingUnit, error: fetchError } = await supabase
+        .from('organizational_units')
+        .select('id, unit_name, district, hierarchy_level')
+        .eq('id', id)
+        .single();
+
+      if (fetchError || !existingUnit) {
+        res.status(404).json({ success: false, error: 'Unit not found' });
+        return;
+      }
+
+      console.log(`✅ Verifying unit "${existingUnit.unit_name}" (level ${existingUnit.hierarchy_level}) → ${status}`);
+
+      // 2️⃣ Update organizational_units
+      const { data: updatedUnit, error: updateError } = await supabase
+        .from('organizational_units')
+        .update({ verification_status: status })
+        .eq('id', id)
+        .select()
+        .single();
+
+      if (updateError) {
+        console.error('❌ Error updating organizational_units:', updateError);
+        res.status(500).json({ success: false, error: updateError.message });
+        return;
+      }
+
+      // 3️⃣ If this is a Vibhag (hierarchy_level = 0), also sync the `vibhags` table.
+      //    location_selection_screen checks vibhags.verification_status === 'verified'.
+      //    approved → 'verified', rejected → 'pending'
+      if (existingUnit.hierarchy_level === 0) {
+        const vibhagStatus = status === 'approved' ? 'verified' : 'pending';
+        const unitName = existingUnit.unit_name;
+        const district = existingUnit.district;
+
+        console.log(`🔄 Syncing vibhags table: "${unitName}" (${district}) → ${vibhagStatus}`);
+
+        // Match by vibhag_name AND district (composite key equivalent)
+        let vibhagQuery = supabase
+          .from('vibhags')
+          .update({ verification_status: vibhagStatus })
+          .eq('vibhag_name', unitName)
+          .is('deleted_at', null);
+
+        if (district) {
+          vibhagQuery = vibhagQuery.eq('district', district);
+        }
+
+        const { error: vibhagError } = await vibhagQuery;
+
+        if (vibhagError) {
+          // Non-fatal: log but don't fail the request
+          console.warn(`⚠️ Could not sync vibhags table: ${vibhagError.message}`);
+        } else {
+          console.log(`✅ vibhags table synced successfully`);
+        }
+      }
+
+      res.status(200).json({
+        success: true,
+        data: updatedUnit,
+        message: `Unit ${status === 'approved' ? 'verified' : 'rejected'} successfully`,
+      });
+
+    } catch (error: any) {
+      console.error('❌ Error verifying unit:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
 }

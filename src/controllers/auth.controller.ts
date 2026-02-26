@@ -524,18 +524,62 @@ export class AuthController {
       let supabaseUser = null;
       try {
         if (existingUser.firebase_uid) {
-          const { data: authUser } = await supabase.auth.admin.getUserById(
-            existingUser.firebase_uid
-          );
-          supabaseUser = authUser?.user;
+          // Check if it's a valid UUID format before calling getUserById
+          const isValidUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(existingUser.firebase_uid);
+          
+          if (isValidUUID) {
+            const { data: authUser } = await supabase.auth.admin.getUserById(
+              existingUser.firebase_uid
+            );
+            supabaseUser = authUser?.user;
+          } else {
+            console.log(`ℹ️ firebase_uid '${existingUser.firebase_uid}' is not a valid UUID, skipping getUserById`);
+          }
         }
       } catch (e) {
-        console.log('ℹ️ User not found in Supabase Auth by firebase_uid');
+        console.log('ℹ️ Error looking up user in Supabase Auth by ID:', e);
+      }
+
+      try {
+        if (!supabaseUser) {
+          console.log('🔍 Looking up user in Supabase Auth by email...');
+          const { data: authUserData, error: listError } = await supabase.auth.admin.listUsers();
+          if (!listError && authUserData?.users) {
+            const authUser = authUserData.users.find((u: any) => u.email === email);
+            if (authUser) {
+              supabaseUser = authUser;
+              console.log('ℹ️ Found Supabase account by email, linking firebase_uid');
+              
+              // Ensure email is confirmed
+              if (!authUser.email_confirmed_at) {
+                await supabase.auth.admin.updateUserById(authUser.id, { email_confirm: true });
+              }
+            }
+          }
+        }
+      } catch (e) {
+        console.log('ℹ️ Error looking up user in Supabase Auth by email:', e);
       }
 
       // ✅ CASE A: User has Supabase account - verify password and return tokens
       if (supabaseUser) {
         console.log('ℹ️ User already has Supabase account');
+
+        // Link firebase_uid if it wasn't already linked
+        if (!existingUser.firebase_uid) {
+          console.log('🔗 Linking existing Supabase account to database user...');
+          
+          // First-time setup: override any dummy password given by admin
+          await supabase.auth.admin.updateUserById(supabaseUser.id, {
+            password: password,
+            email_confirm: true
+          });
+
+          await supabase
+            .from('users')
+            .update({ firebase_uid: supabaseUser.id })
+            .eq('id', existingUser.id);
+        }
 
         // Verify password
         const { error: signInError } = await supabase.auth.signInWithPassword({
@@ -584,6 +628,7 @@ export class AuthController {
             access_token: accessToken,
             refresh_token: refreshToken,
             user_id: existingUser.id,
+            firebase_uid: supabaseUser.id,
           },
         });
         return;
@@ -697,6 +742,7 @@ export class AuthController {
         pin_hash,
         encrypted_recovery_key,
         recovery_key_salt,
+        firebase_uid,
       } = req.body;
 
       console.log('═══════════════════════════════════');
@@ -753,12 +799,12 @@ export class AuthController {
         }
       }
 
-      const firebase_uid = `CHAIRMAN_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+      const final_firebase_uid = firebase_uid || `CHAIRMAN_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
       const { data: newChairman, error: insertError } = await supabase
         .from('users')
         .insert({
-          firebase_uid,
+          firebase_uid: final_firebase_uid,
           full_name,
           phone: phone || `NO_PHONE_${email || Date.now()}`,
           email: email || null,

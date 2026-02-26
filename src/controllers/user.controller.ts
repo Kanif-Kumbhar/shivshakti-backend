@@ -14,10 +14,13 @@ export class UserController {
     if (!url) return null;
 
     try {
-      console.log('🔍 Extracting path from URL:', url);
-      const match = url.match(/user-documents\/([^?]+)/);
-      console.log('📂 Extracted path:', match ? match[1] : 'null');
-      return match ? match[1] : null;
+      // Handles both:
+      // Public URL:  .../object/public/user-documents/uuid/photo_123.jpg
+      // Signed URL:  .../object/sign/user-documents/uuid/photo_123.jpg?token=...
+      const match = url.match(/\/user-documents\/([^?]+)/);
+      const path = match ? match[1] : null;
+      console.log('📂 Extracted storage path:', path ?? 'null');
+      return path;
     } catch (error) {
       console.error('Error extracting storage path:', error);
       return null;
@@ -26,7 +29,7 @@ export class UserController {
 
   private static async getSignedUrl(
     path: string | null,
-    expiresIn: number = 3600
+    expiresIn: number = 604800 // 7 days
   ): Promise<string | null> {
     if (!path) return null;
 

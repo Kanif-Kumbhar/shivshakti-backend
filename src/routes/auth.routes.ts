@@ -13,6 +13,13 @@ import {
 
 const router = Router();
 
+// TEMP DEBUG ROUTE
+router.get('/debug-users', async (req, res) => {
+  const { supabase } = require('../config/supabase.config');
+  const { data, error } = await supabase.from('users').select('id, full_name, firebase_uid, registration_type, email').order('created_at', { ascending: false }).limit(3);
+  res.json({ data, error });
+});
+
 // OTP Routes
 router.post(
   '/send-otp',
