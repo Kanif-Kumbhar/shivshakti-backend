@@ -1510,14 +1510,58 @@ export class AuthController {
         });
 
         if (orgError || !orgUnit || orgUnit.length === 0) {
-          res.status(404).json({
-            success: false,
-            error: 'Organizational unit not found for the specified location',
-          });
-          return;
-        }
+          console.log('⚠️ Organizational unit not found. Creating automatically...');
+          
+          let unit_type = 'unknown';
+          let unit_name = 'Unknown';
+          
+          if (userHierarchyLevel === 1) { unit_type = 'mini_cluster'; unit_name = mini_cluster; }
+          else if (userHierarchyLevel === 2) { unit_type = 'cluster'; unit_name = cluster; }
+          else if (userHierarchyLevel === 3) { unit_type = 'zone'; unit_name = zone; }
+          else if (userHierarchyLevel === 4) { unit_type = 'division'; unit_name = division; }
+          else if (userHierarchyLevel === 5) { unit_type = 'state'; unit_name = state; }
+          else if (userHierarchyLevel === 6) { unit_type = 'national'; unit_name = 'National'; }
+          
+          if (!unit_name) {
+             res.status(400).json({ success: false, error: 'Incomplete location data to create organizational unit' });
+             return;
+          }
 
-        organizational_unit_id = orgUnit[0].id;
+          const newUnit = {
+            unit_name,
+            unit_type,
+            hierarchy_level: userHierarchyLevel,
+            state: state || null,
+            division: division || null,
+            zone: zone || null,
+            cluster: cluster || null,
+            mini_cluster: mini_cluster || null,
+            district: district || null,
+            is_active: true,
+            verification_status: 'approved',
+            unit_code: `${unit_type.toUpperCase()}-${Date.now()}`
+          };
+
+          const { data: insertedUnit, error: insertError } = await supabase
+            .from('organizational_units')
+            .insert([newUnit])
+            .select()
+            .single();
+
+          if (insertError || !insertedUnit) {
+            console.error('❌ Failed to auto-create organizational unit:', insertError);
+            res.status(500).json({
+              success: false,
+              error: 'Failed to auto-create missing organizational unit',
+            });
+            return;
+          }
+          
+          console.log(`✅ Auto-created organizational unit: ${unit_name} (${insertedUnit.id})`);
+          organizational_unit_id = insertedUnit.id;
+        } else {
+          organizational_unit_id = orgUnit[0].id;
+        }
       }
 
       const { data: newUser, error: userError } = await supabase
