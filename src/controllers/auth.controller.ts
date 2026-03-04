@@ -1520,7 +1520,7 @@ export class AuthController {
           else if (userHierarchyLevel === 3) { unit_type = 'zone'; unit_name = zone; }
           else if (userHierarchyLevel === 4) { unit_type = 'division'; unit_name = division; }
           else if (userHierarchyLevel === 5) { unit_type = 'state'; unit_name = state; }
-          else if (userHierarchyLevel === 6) { unit_type = 'national'; unit_name = 'National'; }
+          else if (userHierarchyLevel === 6) { unit_type = 'kendra'; unit_name = 'Kendra'; }
           
           if (!unit_name) {
              res.status(400).json({ success: false, error: 'Incomplete location data to create organizational unit' });

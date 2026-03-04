@@ -152,6 +152,7 @@ router.post('/complete-registration', authLimiter, AuthController.completeRegist
 router.post('/register-leader', registrationLimiter, AuthController.registerLeader);
 router.post('/register-member', registrationLimiter, AuthController.registerMember);
 router.post('/register-by-admin', authLimiter, AuthController.registerUserByAdmin);
+router.post('/complete-first-time-setup', authLimiter, AuthController.completeFirstTimeSetup);
 
 // Leader & Login Routes
 router.post('/get-leaders', authLimiter, AuthController.getAvailableLeaders);
