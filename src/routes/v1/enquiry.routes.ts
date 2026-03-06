@@ -63,7 +63,7 @@ router.get(
 // Get vibhag enquiries (for leaders)
 router.get(
   '/vibhag-enquiries',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
   ValidatorMiddleware.validate([
     query('status')
       .optional()

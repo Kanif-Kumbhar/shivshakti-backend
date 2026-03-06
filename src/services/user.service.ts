@@ -6,7 +6,7 @@ export class UserService {
   private static mapToUser(data: any): IUser {
     return {
       id: data.id,
-      firebaseUid: data.firebase_uid,
+      authUid: data.auth_uid,
       phone: data.phone,
       email: data.email,
       registrationType: data.registration_type,
@@ -97,12 +97,12 @@ export class UserService {
     }
   }
 
-  static async findByFirebaseUid(firebaseUid: string): Promise<IUser | null> {
+  static async findByAuthUid(authUid: string): Promise<IUser | null> {
     try {
       const { data, error } = await supabase
         .from('users')
         .select('*')
-        .eq('firebase_uid', firebaseUid)
+        .eq('auth_uid', authUid)
         .is('deleted_at', null)
         .single();
 
@@ -112,7 +112,7 @@ export class UserService {
 
       return data ? this.mapToUser(data) : null;
     } catch (error) {
-      logger.error('Error finding user by Firebase UID', { firebaseUid, error });
+      logger.error('Error finding user by Firebase UID', { authUid, error });
       throw error;
     }
   }
@@ -123,7 +123,7 @@ export class UserService {
         .from('users')
         .insert([
           {
-            firebase_uid: userData.firebaseUid,
+            auth_uid: userData.authUid,
             phone: userData.phone,
             email: userData.email,
             registration_type: userData.registrationType,
@@ -358,7 +358,7 @@ export class UserService {
     return {
       id: user.id,
       user_id: user.id,
-      firebase_uid: user.firebaseUid,
+      auth_uid: user.authUid,
       phone: user.phone,
       email: user.email,
       full_name: user.fullName,

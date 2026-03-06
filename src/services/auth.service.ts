@@ -8,7 +8,7 @@ import { supabase } from '../config/supabase.config';
 export class AuthService {
   static async verifyOTPAndAuthenticate(request: IVerifyOTPRequest): Promise<IAuthResponse> {
     try {
-      const firebaseUid = await FirebaseService.verifyIdToken(request.idToken, request.phone);
+      const authUid = await FirebaseService.verifyIdToken(request.idToken, request.phone);
 
       let user = await UserService.findByPhone(request.phone);
 
@@ -18,7 +18,7 @@ export class AuthService {
         }
 
         user = await UserService.create({
-          firebaseUid,
+          authUid,
           phone: request.phone,
           registrationType: request.userData.registrationType,
           district: request.userData.district,
@@ -167,7 +167,7 @@ export class AuthService {
         const { data: newUser, error: userError } = await supabase
           .from('users')
           .insert({
-            firebase_uid: supabaseUid,
+            auth_uid: supabaseUid,
             email,
             phone: phone || null,
             full_name: fullName,
@@ -246,7 +246,7 @@ export class AuthService {
       console.log('🟠 Creating user without vibhag (Level 1-7 or member joining later)');
 
       const user = await UserService.create({
-        firebaseUid: supabaseUid,
+        authUid: supabaseUid,
         email,
         phone,
         fullName,

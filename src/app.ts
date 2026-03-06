@@ -16,6 +16,8 @@ import attendanceRoutes from './routes/v1/attendance.routes';
 import { logger } from './utils/logger.util';
 import enquiryRoutes from './routes/v1/enquiry.routes';
 import grievanceRoutes from './routes/v1/grievance.routes';
+import hierarchyRoutes from './routes/v1/hierarchy.routes';
+import notificationRoutes from './routes/v1/notification.routes';
 
 const app: Application = express();
 
@@ -26,6 +28,8 @@ DatabaseConfig.initialize()
     logger.error('Database initialization failed', error);
     process.exit(1);
   });
+// Trust proxy for rate limiting behind ngrok/load balancer
+app.set('trust proxy', 1);
 
 // Security middleware
 app.use(
@@ -101,6 +105,8 @@ app.use('/api/v1/shifts', shiftRoutes);
 app.use('/api/v1/attendance', attendanceRoutes);
 app.use('/api/v1/enquiries', enquiryRoutes);
 app.use('/api/v1/grievances', grievanceRoutes);
+app.use('/api/v1/hierarchy', hierarchyRoutes);
+app.use('/api/v1/notifications', notificationRoutes);
 
 // ✅ Development route logging
 if (CONFIG.NODE_ENV === 'development') {

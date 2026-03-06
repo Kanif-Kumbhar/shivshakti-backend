@@ -1,161 +1,174 @@
 import { Router } from 'express';
-import { body } from 'express-validator';
+import { body, param } from 'express-validator';
 import { AuthController } from '../controllers/auth.controller';
 import { AuthMiddleware } from '../middleware/auth.middleware';
 import { ValidatorMiddleware } from '../middleware/validator.middleware';
 import {
   authLimiter,
-  otpLimiter,
   loginLimiter,
   registrationLimiter,
-  emailLimiter,
+  strictLimiter,
 } from '../middleware/rateLimiter.middleware';
 
 const router = Router();
 
-// OTP Routes
-router.post(
-  '/send-otp',
-  otpLimiter,
-  ValidatorMiddleware.validate([
-    body('phone').isString().trim().notEmpty().withMessage('Phone number is required'),
-  ]),
-  AuthController.sendOTP
-);
+// ─────────────────────────────────────────────────────────────
+// PUBLIC ROUTES — Auth
+// ─────────────────────────────────────────────────────────────
 
+/**
+ * POST /auth/login
+ * Supabase email+password login — never calls listUsers().
+ */
 router.post(
-  '/verify-otp',
-  authLimiter,
-  ValidatorMiddleware.validate([
-    body('phone').isString().trim(),
-    body('idToken').isString().notEmpty(),
-  ]),
-  AuthController.verifyOTP
-);
-
-router.post(
-  '/verify-firebase-token',
-  authLimiter,
-  ValidatorMiddleware.validate([
-    body('phone').isString().trim(),
-    body('id_token').isString().notEmpty(),
-  ]),
-  AuthController.verifyFirebaseTokenOnly
-);
-
-// Phone Check Routes
-router.post(
-  '/check-phone',
-  authLimiter,
-  ValidatorMiddleware.validate([
-    body('phone')
-      .isString()
-      .trim()
-      .notEmpty()
-      .withMessage('Phone number is required')
-      .isLength({ min: 10, max: 13 })
-      .withMessage('Phone number must be between 10-13 characters'),
-  ]),
-  AuthController.checkUserPhone
-);
-
-router.post(
-  '/check-leader-phone',
-  authLimiter,
-  ValidatorMiddleware.validate([body('phone').isString().trim().notEmpty()]),
-  AuthController.checkLeaderPhone
-);
-
-router.post(
-  '/check-sabhasadh',
-  authLimiter,
-  ValidatorMiddleware.validate([body('phone').isString().trim().notEmpty()]),
-  AuthController.checkSabhasadhPhone
-);
-
-// Email Routes
-router.post(
-  '/send-email-login-link',
-  emailLimiter,
-  ValidatorMiddleware.validate([
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
-  ]),
-  AuthController.sendEmailLoginLink
-);
-
-router.post(
-  '/login-email-password',
+  '/login',
   loginLimiter,
   ValidatorMiddleware.validate([
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
-    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+    body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
+    body('password').isString().isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
   ]),
-  AuthController.loginWithEmailPassword
+  AuthController.login
 );
 
-// ✅ NEW: Email-only login (no PIN required)
+/**
+ * POST /auth/register-self
+ * Self-registration for: leader, groupLeaderAssistant, sabhasadh.
+ * Chairman also uses this route but requires chairman_activation_code.
+ */
 router.post(
-  '/login-email',
-  loginLimiter,
-  ValidatorMiddleware.validate([
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
-    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
-  ]),
-  AuthController.loginWithEmailOnly
-);
-
-// ✅ NEW: Check and setup user for first-time email login
-router.post(
-  '/check-and-setup-user',
-  authLimiter,
-  ValidatorMiddleware.validate([
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
-    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
-  ]),
-  AuthController.checkAndSetupUser
-);
-
-router.post(
-  '/register-email-password',
+  '/register-self',
   registrationLimiter,
   ValidatorMiddleware.validate([
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
-    body('password').isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
-    body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
+    body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
+    body('password').isString().isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
+    body('full_name').isString().trim().isLength({ min: 2, max: 255 }).withMessage('Full name must be 2–255 characters'),
     body('registration_type')
-      .isIn(['leader', 'sabhasadh', 'secretary', 'treasurer', 'founderChairman'])
-      .withMessage('Invalid registration type'),
+      .isIn(['leader', 'groupLeaderAssistant', 'sabhasadh', 'founderChairman'])
+      .withMessage('Invalid registration type. Allowed: leader, groupLeaderAssistant, sabhasadh, founderChairman'),
+    body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
+    body('agreement_accepted').isBoolean().equals('true').withMessage('You must accept the agreement'),
   ]),
-  AuthController.registerWithEmailPassword
+  AuthController.registerSelf
 );
 
-// ✅ Chairman Registration Route
+/**
+ * POST /auth/activate-account
+ * First-time setup for invited users (L1–L6).
+ * Requires a valid invitation_token.
+ */
 router.post(
-  '/register-chairman',
+  '/activate-account',
   registrationLimiter,
   ValidatorMiddleware.validate([
-    body('full_name').isString().trim().notEmpty().withMessage('Full name is required'),
+    body('invitation_token').isString().trim().notEmpty().withMessage('invitation_token is required'),
+    body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
+    body('password').isString().isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
+    body('full_name').isString().trim().isLength({ min: 2, max: 255 }).withMessage('Full name is required (2–255 characters)'),
     body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
+    body('agreement_accepted').isBoolean().equals('true').withMessage('You must accept the agreement'),
   ]),
-  AuthController.registerChairman
+  AuthController.activateAccount
 );
 
-// Registration Routes
-router.post('/complete-registration', authLimiter, AuthController.completeRegistration);
-router.post('/register-leader', registrationLimiter, AuthController.registerLeader);
-router.post('/register-member', registrationLimiter, AuthController.registerMember);
+/**
+ * POST /auth/refresh-token
+ * Get a new access token using a valid refresh token.
+ */
+router.post(
+  '/refresh-token',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('refresh_token').isString().notEmpty().withMessage('refresh_token is required'),
+  ]),
+  AuthController.refreshToken
+);
 
-// Leader & Login Routes
-router.post('/get-leaders', authLimiter, AuthController.getAvailableLeaders);
-router.post('/login', loginLimiter, AuthController.loginWithPin);
+/**
+ * POST /auth/logout
+ * Revoke the refresh token.
+ */
+router.post('/logout', AuthMiddleware.authenticate, AuthController.logout);
 
-// Agreement & Recovery Routes
-router.post('/agreement', AuthMiddleware.authenticate, AuthController.saveAgreement);
-router.post('/recovery-key/save', AuthMiddleware.authenticate, AuthController.saveRecoveryKey);
-router.post('/recovery-key/recover', authLimiter, AuthController.recoverPasskey);
-router.post('/verify-recovery-passkey', authLimiter, AuthController.verifyRecoveryPasskey);
-
-// Session Routes
+/**
+ * POST /auth/verify-session
+ * Verify an access token and get current user info.
+ */
 router.post('/verify-session', authLimiter, AuthController.verifySession);
+
+/**
+ * POST /auth/check-email
+ * Check if an email is already registered (for frontend UX).
+ */
+router.post(
+  '/check-email',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+  ]),
+  AuthController.checkEmail
+);
+
+// ─────────────────────────────────────────────────────────────
+// PROTECTED ROUTES — Invitation Management
+// ─────────────────────────────────────────────────────────────
+
+/**
+ * POST /auth/invite-user
+ * Create an invitation for a user below your hierarchy level.
+ * JWT-protected. Frontend delivers the invitation token to the invitee.
+ */
+router.post(
+  '/invite-user',
+  AuthMiddleware.authenticate,
+  AuthMiddleware.canCreateUser(),
+  strictLimiter,
+  ValidatorMiddleware.validate([
+    body('registration_type').isString().notEmpty().withMessage('registration_type is required'),
+    body('target_email')
+      .optional()
+      .isEmail()
+      .normalizeEmail()
+      .withMessage('Valid email is required for target_email'),
+    body('target_phone')
+      .optional()
+      .isString()
+      .withMessage('target_phone must be a string'),
+  ]),
+  AuthController.inviteUser
+);
+
+/**
+ * GET /auth/invitations
+ * List all pending invitations created by the current user.
+ */
+router.get('/invitations', AuthMiddleware.authenticate, AuthController.getMyInvitations);
+
+/**
+ * DELETE /auth/invitations/:id
+ * Revoke a pending invitation.
+ */
+router.delete(
+  '/invitations/:id',
+  AuthMiddleware.authenticate,
+  ValidatorMiddleware.validate([
+    param('id').isUUID().withMessage('Valid invitation ID is required'),
+  ]),
+  AuthController.revokeInvitation
+);
+
+// ─────────────────────────────────────────────────────────────
+// DEBUG — remove before production
+// ─────────────────────────────────────────────────────────────
+if (process.env.NODE_ENV === 'development') {
+  router.get('/debug-users', async (req, res) => {
+    const { supabase } = require('../config/supabase.config');
+    const { data, error } = await supabase
+      .from('users')
+      .select('id, full_name, auth_uid, registration_type, email')
+      .order('created_at', { ascending: false })
+      .limit(5);
+    res.json({ data, error });
+  });
+}
 
 export default router;

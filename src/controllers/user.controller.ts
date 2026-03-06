@@ -14,8 +14,13 @@ export class UserController {
     if (!url) return null;
 
     try {
-      const match = url.match(/user-documents\/(.+)$/);
-      return match ? match[1] : null;
+      // Handles both:
+      // Public URL:  .../object/public/user-documents/uuid/photo_123.jpg
+      // Signed URL:  .../object/sign/user-documents/uuid/photo_123.jpg?token=...
+      const match = url.match(/\/user-documents\/([^?]+)/);
+      const path = match ? match[1] : null;
+      console.log('📂 Extracted storage path:', path ?? 'null');
+      return path;
     } catch (error) {
       console.error('Error extracting storage path:', error);
       return null;
@@ -24,7 +29,7 @@ export class UserController {
 
   private static async getSignedUrl(
     path: string | null,
-    expiresIn: number = 3600
+    expiresIn: number = 604800 // 7 days
   ): Promise<string | null> {
     if (!path) return null;
 
@@ -73,7 +78,7 @@ export class UserController {
         id: user.id,
         user_id: user.id,
         phone: user.phone,
-        firebase_uid: user.firebase_uid,
+        auth_uid: user.auth_uid,
         full_name: user.full_name,
         name: user.full_name,
         registration_type: user.registration_type,
@@ -107,6 +112,7 @@ export class UserController {
         vibhag_name: user.vibhag_name || null,
         leader_id: user.leader_id || null,
         leader_name: user.leader_name || null,
+        account_status: user.account_status || 'ACTIVE',
       };
     } catch (error: any) {
       console.error('❌ Transform user error:', error);
@@ -117,7 +123,7 @@ export class UserController {
         id: user.id,
         user_id: user.id,
         phone: user.phone,
-        firebase_uid: user.firebase_uid,
+        auth_uid: user.auth_uid,
         full_name: user.full_name,
         name: user.full_name,
         registration_type: user.registration_type,
@@ -132,6 +138,7 @@ export class UserController {
         pin_hash: user.pin_hash || null,
         vibhag_id: user.vibhag_id || null,
         leader_id: user.leader_id || null,
+        account_status: user.account_status || 'ACTIVE',
       };
     }
   }
@@ -862,13 +869,13 @@ export class UserController {
         .from('users')
         .select('district, village, registration_type')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'groupLeaderAssistant'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
         return;
       }
 
@@ -889,7 +896,8 @@ export class UserController {
           photo_url,
           aadhaar_url,
           pan_url,
-          created_at
+          created_at,
+          account_status
         `,
           { count: 'exact' }
         )
@@ -1102,6 +1110,99 @@ export class UserController {
     }
   }
 
+  static async updateMemberStatus(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const leaderId = authReq.user.userId;
+      const memberId = req.params.id;
+      const { status, reason } = req.body;
+
+      if (!memberId || !status) {
+        ApiResponse.error(res, 'Member ID and status are required', 400);
+        return;
+      }
+
+      const validStatuses = ['ACTIVE', 'SUSPENDED', 'BANNED'];
+      if (!validStatuses.includes(status.toUpperCase())) {
+        ApiResponse.error(res, 'Invalid status', 400);
+        return;
+      }
+
+      const { data: leader, error: leaderError } = await supabase
+        .from('users')
+        .select('registration_type, district, village, full_name')
+        .eq('id', leaderId)
+        .eq('registration_type', 'leader')
+        .eq('is_active', true)
+        .is('deleted_at', null)
+        .single();
+
+      if (leaderError || !leader) {
+        ApiResponse.error(res, 'Only Leaders can update member status', 403);
+        return;
+      }
+
+      const { data: member, error: memberError } = await supabase
+        .from('users')
+        .select('*')
+        .eq('id', memberId)
+        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer', 'groupLeaderAssistant'])
+        .eq('district', leader.district)
+        .eq('village', leader.village)
+        .is('deleted_at', null)
+        .single();
+
+      if (memberError || !member) {
+        ApiResponse.error(res, 'Member not found or not in your jurisdiction', 404);
+        return;
+      }
+
+      const isActive = status.toUpperCase() === 'ACTIVE';
+
+      const updateData: any = {
+        is_active: isActive,
+        account_status: status.toUpperCase(),
+        updated_at: new Date().toISOString(),
+      };
+
+      if (reason) {
+        let currentNotes = member.verification_notes || '';
+        if (currentNotes) currentNotes += '\n\n';
+        const action = status.toUpperCase() === 'ACTIVE' ? 'Reactivated' : status.toUpperCase() === 'SUSPENDED' ? 'Suspended' : 'Banned';
+        updateData.verification_notes = currentNotes + `${action} by Leader: ${leader.full_name}\nReason: ${reason}\nDate: ${new Date().toISOString()}`;
+      }
+
+      const { data: updatedMember, error: updateError } = await supabase
+        .from('users')
+        .update(updateData)
+        .eq('id', memberId)
+        .select()
+        .single();
+
+      if (updateError) {
+        console.error('Error updating member status:', updateError);
+        throw updateError;
+      }
+
+      const transformedMember = await UserController.transformUserWithSignedUrls(updatedMember);
+
+      ApiResponse.success(
+        res,
+        { member: transformedMember },
+        `Member status updated to ${status.toUpperCase()} successfully`
+      );
+    } catch (error: any) {
+      console.error('Update member status error:', error);
+      ApiResponse.error(res, `Failed to update member status: ${error.message}`, 500);
+    }
+  }
+
   static async getVerificationStats(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -1117,12 +1218,12 @@ export class UserController {
         .from('users')
         .select('district, village, registration_type')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'groupLeaderAssistant'])
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can access statistics', 403);
+        ApiResponse.error(res, 'Only Leaders or Assistants can access statistics', 403);
         return;
       }
 
@@ -1189,13 +1290,13 @@ export class UserController {
         .from('users')
         .select('district, village')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'groupLeaderAssistant'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
         return;
       }
 
@@ -1215,7 +1316,8 @@ export class UserController {
           village,
           photo_url,
           verified_at,
-          verified_by
+          verified_by,
+          account_status
         `,
           { count: 'exact' }
         )
@@ -1269,12 +1371,12 @@ export class UserController {
         .from('users')
         .select('district, village, registration_type')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'groupLeaderAssistant'])
         .is('deleted_at', null)
         .single();
 
       if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can access this endpoint', 403);
+        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
         return;
       }
 
@@ -1305,6 +1407,140 @@ export class UserController {
     } catch (error: any) {
       console.error('Get rejected members error:', error);
       ApiResponse.error(res, `Failed to fetch rejected members: ${error.message}`, 500);
+    }
+  }
+
+  /**
+   * Get Quick Stats for Sabhasadh Dashboard
+   * GET /api/v1/user/sabhasadh-stats
+   */
+  static async getSabhasadhStats(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const userId = authReq.user.userId;
+
+      // 1. Get user to find vibhag_id
+      const { data: user, error: userError } = await supabase
+        .from('users')
+        .select('vibhag_id')
+        .eq('id', userId)
+        .single();
+
+      if (userError || !user) {
+        ApiResponse.error(res, 'User not found', 404);
+        return;
+      }
+
+      // 2. Daily Time-Tracking Attendance Stats (Current Month)
+      const now = new Date();
+      // Format as YYYY-MM-DD precisely using UTC boundaries to avoid timezone shift
+      const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().split('T')[0];
+      
+      const { data: attendanceData } = await supabase
+        .from('attendance_records')
+        .select('status')
+        .eq('user_id', userId)
+        .gte('attendance_date', startOfMonth);
+
+      const totalAttendance = attendanceData?.length || 0;
+      const presentDays = attendanceData?.filter(a => a.status === 'present').length || 0;
+      const attendancePercentage = totalAttendance > 0 ? Math.round((presentDays / totalAttendance) * 100) : 0;
+      
+      const attendanceStat = {
+        title: `${presentDays}/${totalAttendance} Attendance`,
+        subtitle: 'This month',
+        value: totalAttendance > 0 ? `${attendancePercentage}%` : '-',
+        trend: attendancePercentage >= 80 ? 'up' : 'down'
+      };
+
+      // 3. Next Meeting
+      let nextMeetingStat = {
+        title: 'Next Meeting',
+        subtitle: 'No upcoming meetings',
+        value: '-'
+      };
+
+      if (user.vibhag_id) {
+        const today = new Date().toISOString().split('T')[0];
+        const { data: upcomingMeetings } = await supabase
+          .from('meetings')
+          .select('title, scheduled_date, start_time')
+          .eq('vibhag_id', user.vibhag_id)
+          .in('status', ['upcoming'])
+          .gte('scheduled_date', today)
+          .order('scheduled_date', { ascending: true })
+          .limit(1);
+
+        if (upcomingMeetings && upcomingMeetings.length > 0) {
+          const meeting = upcomingMeetings[0];
+          const meetingDate = new Date(meeting.scheduled_date);
+          const daysDiff = Math.ceil((meetingDate.getTime() - new Date(today).getTime()) / (1000 * 3600 * 24));
+          
+          nextMeetingStat = {
+            title: 'Next Meeting',
+            subtitle: new Date(meeting.scheduled_date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+            value: daysDiff === 0 ? 'Today' : `${daysDiff} Days`
+          };
+        }
+      }
+
+      // 4. Active Tasks (Pending Grievances + Enquiries)
+      const { count: pendingGrievances } = await supabase
+        .from('grievances')
+        .select('*', { count: 'exact', head: true })
+        .eq('submitted_by', userId)
+        .in('status', ['pending', 'investigating']);
+
+      const { count: pendingEnquiries } = await supabase
+        .from('business_enquiries')
+        .select('*', { count: 'exact', head: true })
+        .eq('submitted_by', userId)
+        .in('status', ['pending', 'contacted']);
+
+      const totalTasks = (pendingGrievances || 0) + (pendingEnquiries || 0);
+      const activeTasksStat = {
+        title: `${totalTasks} Active Tasks`,
+        subtitle: 'Pending completion',
+        value: totalTasks > 0 ? 'Action Needed' : 'All Clear'
+      };
+
+      // 5. Referrals / Members in Vibhag
+      let membersStat = {
+        title: '0 Referrals',
+        subtitle: 'Active members',
+        value: '-'
+      };
+
+      if (user.vibhag_id) {
+        const { count: activeMembers } = await supabase
+          .from('users')
+          .select('*', { count: 'exact', head: true })
+          .eq('vibhag_id', user.vibhag_id)
+          .eq('is_active', true)
+          .eq('is_verified', true);
+          
+        membersStat = {
+          title: `${Math.max(0, (activeMembers || 1) - 1)} Peers`,
+          subtitle: 'Active members in group',
+          value: 'View'
+        };
+      }
+
+      ApiResponse.success(res, {
+        attendance: attendanceStat,
+        nextMeeting: nextMeetingStat,
+        activeTasks: activeTasksStat,
+        members: membersStat
+      }, 'Sabhasadh stats fetched successfully');
+    } catch (error: any) {
+      console.error('Get Sabhasadh stats error:', error);
+      ApiResponse.error(res, `Failed to fetch stats: ${error.message}`, 500);
     }
   }
 }

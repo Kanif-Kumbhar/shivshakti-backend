@@ -44,7 +44,7 @@ router.get('/my-grievances', GrievanceController.getMyGrievances);
 // Get vibhag grievances (for leaders)
 router.get(
   '/vibhag-grievances',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
   GrievanceController.getVibhagGrievances
 );
 
