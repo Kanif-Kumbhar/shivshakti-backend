@@ -28,6 +28,8 @@ DatabaseConfig.initialize()
     logger.error('Database initialization failed', error);
     process.exit(1);
   });
+// Trust proxy for rate limiting behind ngrok/load balancer
+app.set('trust proxy', 1);
 
 // Security middleware
 app.use(

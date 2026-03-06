@@ -8,7 +8,7 @@ export class FirebaseService {
       // Handle test credentials
       if (phone === CONFIG.TEST_PHONE && idToken === 'test_id_token') {
         logger.info('Using test credentials', { phone });
-        return `test_firebase_uid_${Date.now()}`;
+        return `test_auth_uid_${Date.now()}`;
       }
 
       // Verify Firebase ID token

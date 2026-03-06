@@ -82,6 +82,9 @@ router.get('/vibhag-members', UserController.getVibhagMembers);
 // Get specific user profile (for viewing other members)
 router.get('/member/:userId', UserController.getMemberProfile);
 
+// Get quick stats for Sabhasadh dashboard
+router.get('/sabhasadh-stats', AuthMiddleware.requireRole('sabhasadh'), UserController.getSabhasadhStats);
+
 // ========================================
 // VERIFICATION ROUTES (LEADER ONLY) 🔒
 // ========================================

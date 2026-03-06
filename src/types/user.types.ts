@@ -3,8 +3,10 @@
 export enum RegistrationType {
   // ⚫ VILLAGE/GROUP LEVEL (Level 0) - YOUR OLD ROLES (UNCHANGED)
   LEADER = 'leader',
-  LEADERASSISTANT = 'leaderAssistant',
+  LEADERASSISTANT = 'groupLeaderAssistant',  // DB canonical value
   SABHASADH = 'sabhasadh',
+  // NOTE: secretary, treasurer, adhyaksha are POST-ELECTION ROLE UPGRADES for a sabhasadh
+  // They share the same account — no separate registration.
   SECRETARY = 'secretary',
   TREASURER = 'treasurer',
 
@@ -167,7 +169,7 @@ export const requiresHierarchicalLocation = (type: RegistrationType): boolean =>
 
 export interface IUser {
   id: string;
-  firebaseUid: string;
+  authUid: string;
   phone: string;
   registrationType: RegistrationType;
   pinHash?: string;
@@ -235,7 +237,7 @@ export interface IUser {
 // =====================================================
 
 export interface IUserCreateInput {
-  firebaseUid: string;
+  authUid: string;
   phone: string;
   registrationType: RegistrationType;
   pinHash?: string;
@@ -411,10 +413,15 @@ export const canRegisterRole = (
 // NEW: Public Registration Types (Only 3 roles)
 // =====================================================
 
+// =====================================================
+// Self-registration allowed roles (no invitation needed)
+// secretary/treasurer/adhyaksha are post-election upgrades — excluded
+// =====================================================
+
 export const PUBLIC_REGISTRATION_ROLES: RegistrationType[] = [
   RegistrationType.LEADER,
+  RegistrationType.LEADERASSISTANT,
   RegistrationType.SABHASADH,
-  RegistrationType.SECRETARY,
 ];
 
 export const isPublicRegistrationRole = (type: RegistrationType): boolean => {

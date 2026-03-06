@@ -78,7 +78,7 @@ export class UserController {
         id: user.id,
         user_id: user.id,
         phone: user.phone,
-        firebase_uid: user.firebase_uid,
+        auth_uid: user.auth_uid,
         full_name: user.full_name,
         name: user.full_name,
         registration_type: user.registration_type,
@@ -123,7 +123,7 @@ export class UserController {
         id: user.id,
         user_id: user.id,
         phone: user.phone,
-        firebase_uid: user.firebase_uid,
+        auth_uid: user.auth_uid,
         full_name: user.full_name,
         name: user.full_name,
         registration_type: user.registration_type,
@@ -1407,6 +1407,140 @@ export class UserController {
     } catch (error: any) {
       console.error('Get rejected members error:', error);
       ApiResponse.error(res, `Failed to fetch rejected members: ${error.message}`, 500);
+    }
+  }
+
+  /**
+   * Get Quick Stats for Sabhasadh Dashboard
+   * GET /api/v1/user/sabhasadh-stats
+   */
+  static async getSabhasadhStats(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const userId = authReq.user.userId;
+
+      // 1. Get user to find vibhag_id
+      const { data: user, error: userError } = await supabase
+        .from('users')
+        .select('vibhag_id')
+        .eq('id', userId)
+        .single();
+
+      if (userError || !user) {
+        ApiResponse.error(res, 'User not found', 404);
+        return;
+      }
+
+      // 2. Daily Time-Tracking Attendance Stats (Current Month)
+      const now = new Date();
+      // Format as YYYY-MM-DD precisely using UTC boundaries to avoid timezone shift
+      const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().split('T')[0];
+      
+      const { data: attendanceData } = await supabase
+        .from('attendance_records')
+        .select('status')
+        .eq('user_id', userId)
+        .gte('attendance_date', startOfMonth);
+
+      const totalAttendance = attendanceData?.length || 0;
+      const presentDays = attendanceData?.filter(a => a.status === 'present').length || 0;
+      const attendancePercentage = totalAttendance > 0 ? Math.round((presentDays / totalAttendance) * 100) : 0;
+      
+      const attendanceStat = {
+        title: `${presentDays}/${totalAttendance} Attendance`,
+        subtitle: 'This month',
+        value: totalAttendance > 0 ? `${attendancePercentage}%` : '-',
+        trend: attendancePercentage >= 80 ? 'up' : 'down'
+      };
+
+      // 3. Next Meeting
+      let nextMeetingStat = {
+        title: 'Next Meeting',
+        subtitle: 'No upcoming meetings',
+        value: '-'
+      };
+
+      if (user.vibhag_id) {
+        const today = new Date().toISOString().split('T')[0];
+        const { data: upcomingMeetings } = await supabase
+          .from('meetings')
+          .select('title, scheduled_date, start_time')
+          .eq('vibhag_id', user.vibhag_id)
+          .in('status', ['upcoming'])
+          .gte('scheduled_date', today)
+          .order('scheduled_date', { ascending: true })
+          .limit(1);
+
+        if (upcomingMeetings && upcomingMeetings.length > 0) {
+          const meeting = upcomingMeetings[0];
+          const meetingDate = new Date(meeting.scheduled_date);
+          const daysDiff = Math.ceil((meetingDate.getTime() - new Date(today).getTime()) / (1000 * 3600 * 24));
+          
+          nextMeetingStat = {
+            title: 'Next Meeting',
+            subtitle: new Date(meeting.scheduled_date).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }),
+            value: daysDiff === 0 ? 'Today' : `${daysDiff} Days`
+          };
+        }
+      }
+
+      // 4. Active Tasks (Pending Grievances + Enquiries)
+      const { count: pendingGrievances } = await supabase
+        .from('grievances')
+        .select('*', { count: 'exact', head: true })
+        .eq('submitted_by', userId)
+        .in('status', ['pending', 'investigating']);
+
+      const { count: pendingEnquiries } = await supabase
+        .from('business_enquiries')
+        .select('*', { count: 'exact', head: true })
+        .eq('submitted_by', userId)
+        .in('status', ['pending', 'contacted']);
+
+      const totalTasks = (pendingGrievances || 0) + (pendingEnquiries || 0);
+      const activeTasksStat = {
+        title: `${totalTasks} Active Tasks`,
+        subtitle: 'Pending completion',
+        value: totalTasks > 0 ? 'Action Needed' : 'All Clear'
+      };
+
+      // 5. Referrals / Members in Vibhag
+      let membersStat = {
+        title: '0 Referrals',
+        subtitle: 'Active members',
+        value: '-'
+      };
+
+      if (user.vibhag_id) {
+        const { count: activeMembers } = await supabase
+          .from('users')
+          .select('*', { count: 'exact', head: true })
+          .eq('vibhag_id', user.vibhag_id)
+          .eq('is_active', true)
+          .eq('is_verified', true);
+          
+        membersStat = {
+          title: `${Math.max(0, (activeMembers || 1) - 1)} Peers`,
+          subtitle: 'Active members in group',
+          value: 'View'
+        };
+      }
+
+      ApiResponse.success(res, {
+        attendance: attendanceStat,
+        nextMeeting: nextMeetingStat,
+        activeTasks: activeTasksStat,
+        members: membersStat
+      }, 'Sabhasadh stats fetched successfully');
+    } catch (error: any) {
+      console.error('Get Sabhasadh stats error:', error);
+      ApiResponse.error(res, `Failed to fetch stats: ${error.message}`, 500);
     }
   }
 }

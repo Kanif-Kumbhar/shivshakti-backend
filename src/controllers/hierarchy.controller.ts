@@ -78,7 +78,7 @@ export class HierarchyController {
         .from('users')
         .select(`
           id,
-          firebase_uid,
+          auth_uid,
           full_name,
           phone,
           registration_type,

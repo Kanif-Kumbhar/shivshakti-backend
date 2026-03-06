@@ -13,56 +13,13 @@ SET client_min_messages = warning;
 SET row_security = off;
 
 
+CREATE SCHEMA IF NOT EXISTS "public";
+
+
+ALTER SCHEMA "public" OWNER TO "pg_database_owner";
+
+
 COMMENT ON SCHEMA "public" IS 'standard public schema';
-
-
-
-CREATE EXTENSION IF NOT EXISTS "hypopg" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "index_advisor" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pg_graphql" WITH SCHEMA "graphql";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pg_stat_statements" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "pgcrypto" WITH SCHEMA "extensions";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "supabase_vault" WITH SCHEMA "vault";
-
-
-
-
-
-
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA "extensions";
-
-
-
 
 
 
@@ -262,8 +219,7 @@ ALTER FUNCTION "public"."calculate_hierarchy_level"("reg_type" "public"."registr
 
 CREATE OR REPLACE FUNCTION "public"."can_access_meeting"("p_meeting_id" "uuid") RETURNS boolean
     LANGUAGE "plpgsql" STABLE SECURITY DEFINER
-    AS $$
-DECLARE
+    AS $$DECLARE
   v_user_id uuid;
   v_user_vibhag_id uuid;
   v_meeting_creator_id uuid;
@@ -272,7 +228,7 @@ BEGIN
   -- Get current user info
   SELECT id, vibhag_id INTO v_user_id, v_user_vibhag_id
   FROM public.users
-  WHERE firebase_uid = auth.uid()::text;
+  WHERE auth_uid = auth.uid()::text;
   
   IF v_user_id IS NULL THEN
     RETURN false;
@@ -285,8 +241,7 @@ BEGIN
   
   -- User can access if they created it or belong to same vibhag
   RETURN (v_user_id = v_meeting_creator_id OR v_user_vibhag_id = v_meeting_vibhag_id);
-END;
-$$;
+END;$$;
 
 
 ALTER FUNCTION "public"."can_access_meeting"("p_meeting_id" "uuid") OWNER TO "postgres";
@@ -294,14 +249,13 @@ ALTER FUNCTION "public"."can_access_meeting"("p_meeting_id" "uuid") OWNER TO "po
 
 CREATE OR REPLACE FUNCTION "public"."can_access_user"("target_user_id" "uuid") RETURNS boolean
     LANGUAGE "plpgsql" SECURITY DEFINER
-    AS $$
-DECLARE
+    AS $$DECLARE
     current_user_level INTEGER;
     target_user_level INTEGER;
     current_user_id UUID;
 BEGIN
     SELECT id, hierarchy_level INTO current_user_id, current_user_level
-    FROM users WHERE firebase_uid = auth.uid()::text;
+    FROM users WHERE auth_uid = auth.uid()::text;
     
     IF current_user_id IS NULL THEN
         RETURN FALSE;
@@ -320,8 +274,7 @@ BEGIN
             AND (superior_id = current_user_id OR leader_id = current_user_id)
         )
     );
-END;
-$$;
+END;$$;
 
 
 ALTER FUNCTION "public"."can_access_user"("target_user_id" "uuid") OWNER TO "postgres";
@@ -329,8 +282,7 @@ ALTER FUNCTION "public"."can_access_user"("target_user_id" "uuid") OWNER TO "pos
 
 CREATE OR REPLACE FUNCTION "public"."check_meeting_has_minutes"("p_meeting_id" "uuid") RETURNS boolean
     LANGUAGE "plpgsql" SECURITY DEFINER
-    AS $$
-DECLARE
+    AS $$DECLARE
   v_count integer;
   v_user_vibhag_id uuid;
   v_meeting_vibhag_id uuid;
@@ -338,7 +290,7 @@ BEGIN
   -- Get current user's vibhag_id
   SELECT vibhag_id INTO v_user_vibhag_id
   FROM users
-  WHERE firebase_uid = auth.uid()::text;
+  WHERE auth_uid = auth.uid()::text;
 
   -- Get meeting's vibhag_id
   SELECT vibhag_id INTO v_meeting_vibhag_id
@@ -357,8 +309,7 @@ BEGIN
   WHERE meeting_id = p_meeting_id;
   
   RETURN v_count > 0;
-END;
-$$;
+END;$$;
 
 
 ALTER FUNCTION "public"."check_meeting_has_minutes"("p_meeting_id" "uuid") OWNER TO "postgres";
@@ -466,22 +417,21 @@ ALTER FUNCTION "public"."create_meeting"("meeting_data" "jsonb") OWNER TO "postg
 
 CREATE OR REPLACE FUNCTION "public"."debug_user_meeting_access"() RETURNS "jsonb"
     LANGUAGE "plpgsql" SECURITY DEFINER
-    AS $$
-DECLARE
+    AS $$DECLARE
   v_result jsonb;
   v_user_id uuid;
   v_vibhag_id uuid;
-  v_firebase_uid text;
+  v_auth_uid text;
   v_meeting_count integer;
   v_total_meetings integer;
 BEGIN
   -- Get Firebase UID
-  v_firebase_uid := auth.uid()::text;
+  v_auth_uid := auth.uid()::text;
   
   -- Get user info
   SELECT id, vibhag_id INTO v_user_id, v_vibhag_id
   FROM users
-  WHERE firebase_uid = v_firebase_uid;
+  WHERE auth_uid = v_auth_uid;
   
   -- Count meetings in user's vibhag
   SELECT COUNT(*) INTO v_meeting_count
@@ -493,7 +443,7 @@ BEGIN
   FROM meetings;
   
   v_result := jsonb_build_object(
-    'firebase_uid', v_firebase_uid,
+    'auth_uid', v_auth_uid,
     'user_id', v_user_id,
     'user_vibhag_id', v_vibhag_id,
     'meetings_in_user_vibhag', v_meeting_count,
@@ -503,8 +453,7 @@ BEGIN
   );
   
   RETURN v_result;
-END;
-$$;
+END;$$;
 
 
 ALTER FUNCTION "public"."debug_user_meeting_access"() OWNER TO "postgres";
@@ -516,54 +465,27 @@ CREATE OR REPLACE FUNCTION "public"."fetch_meetings_for_user"("p_firebase_uid" "
 DECLARE
   v_user_vibhag_id uuid;
 BEGIN
-  RAISE NOTICE 'fetch_meetings_for_user called with firebase_uid: %', p_firebase_uid;
+  RAISE NOTICE 'fetch_meetings_for_user called with auth_uid: %', p_firebase_uid;
   
-  -- Get current user's vibhag_id using passed firebase_uid
+  -- Get current user's vibhag_id using passed auth_uid (aliased parameter from old firebase_uid)
   SELECT u.vibhag_id INTO v_user_vibhag_id
   FROM users u
-  WHERE u.firebase_uid = p_firebase_uid;
-  
-  RAISE NOTICE 'Found vibhag_id: %', v_user_vibhag_id;
+  WHERE u.auth_uid = p_firebase_uid;
   
   IF v_user_vibhag_id IS NULL THEN
-    RAISE NOTICE 'No vibhag found for firebase_uid: %', p_firebase_uid;
+    RAISE NOTICE 'No vibhag found for auth_uid: %', p_firebase_uid;
     RETURN;
   END IF;
-  
-  RAISE NOTICE 'Fetching meetings for vibhag_id: %', v_user_vibhag_id;
   
   -- Return meetings from user's vibhag
   RETURN QUERY
   SELECT 
-    m.id,
-    m.meeting_id,
-    m.title,
-    m.meeting_type,
-    m.scheduled_date,
-    m.start_time,
-    m.end_time,
-    m.location,
-    m.meeting_link,
-    m.agenda,
-    m.expected_attendees,
-    m.status,
-    m.created_by,
-    m.vibhag_id,
-    m.organizational_unit_id,
-    m.visible_to_hierarchy_level,
-    m.send_to_others,
-    m.notes,
-    m.created_at,
-    m.updated_at,
-    jsonb_build_object(
-      'id', u.id,
-      'full_name', u.full_name,
-      'photo_url', u.photo_url
-    ) AS created_by_user,
-    jsonb_build_object(
-      'id', v.id,
-      'vibhag_name', v.vibhag_name
-    ) AS vibhag
+    m.id, m.meeting_id, m.title, m.meeting_type, m.scheduled_date, m.start_time, m.end_time,
+    m.location, m.meeting_link, m.agenda, m.expected_attendees, m.status, m.created_by,
+    m.vibhag_id, m.organizational_unit_id, m.visible_to_hierarchy_level, m.send_to_others,
+    m.notes, m.created_at, m.updated_at,
+    jsonb_build_object('id', u.id, 'full_name', u.full_name, 'photo_url', u.photo_url) AS created_by_user,
+    jsonb_build_object('id', v.id, 'vibhag_name', v.vibhag_name) AS vibhag
   FROM meetings m
   LEFT JOIN users u ON m.created_by = u.id
   LEFT JOIN vibhags v ON m.vibhag_id = v.id
@@ -640,7 +562,7 @@ BEGIN
   -- Get user ID
   SELECT id INTO v_user_id
   FROM users
-  WHERE firebase_uid = p_firebase_uid;
+  WHERE auth_uid = p_firebase_uid;
   
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'User not found';
@@ -669,20 +591,10 @@ BEGIN
   
   -- Insert new QR code
   INSERT INTO meeting_qr_codes (
-    meeting_id,
-    qr_token,
-    generated_by,
-    expires_at,
-    is_active
-  )
-  VALUES (
-    p_meeting_id,
-    v_qr_token,
-    v_user_id,
-    v_expires_at,
-    true
-  )
-  RETURNING id INTO v_qr_id;
+    meeting_id, qr_token, generated_by, expires_at, is_active
+  ) VALUES (
+    p_meeting_id, v_qr_token, v_user_id, v_expires_at, true
+  ) RETURNING id INTO v_qr_id;
   
   -- Return QR data
   RETURN jsonb_build_object(
@@ -708,7 +620,7 @@ BEGIN
   -- Get current user's vibhag_id
   SELECT vibhag_id INTO v_user_vibhag_id
   FROM users
-  WHERE firebase_uid = auth.uid()::text;
+  WHERE auth_uid = auth.uid()::text;
   
   IF v_user_vibhag_id IS NULL THEN
     RETURN;
@@ -733,18 +645,16 @@ ALTER FUNCTION "public"."get_all_meeting_minutes_for_vibhag"() OWNER TO "postgre
 CREATE OR REPLACE FUNCTION "public"."get_current_user_info"() RETURNS TABLE("user_id" "uuid", "firebase_uid" "text", "registration_type" "text", "vibhag_id" "uuid", "superior_id" "uuid")
     LANGUAGE "sql" STABLE SECURITY DEFINER
     SET "search_path" TO 'public'
-    AS $$
-  SELECT 
+    AS $$SELECT 
     id,
-    firebase_uid,
+    auth_uid,
     registration_type,
     vibhag_id,
     superior_id
   FROM users
-  WHERE firebase_uid = auth.uid()::text
+  WHERE auth_uid = auth.uid()::text
   AND deleted_at IS NULL
-  LIMIT 1;
-$$;
+  LIMIT 1;$$;
 
 
 ALTER FUNCTION "public"."get_current_user_info"() OWNER TO "postgres";
@@ -792,7 +702,7 @@ BEGIN
   -- Get user info
   SELECT id INTO v_user_id
   FROM users
-  WHERE firebase_uid = p_firebase_uid;
+  WHERE auth_uid = p_firebase_uid;
   
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'User not found';
@@ -834,7 +744,7 @@ BEGIN
   -- Get current user's vibhag_id
   SELECT vibhag_id INTO v_user_vibhag_id
   FROM users
-  WHERE firebase_uid = auth.uid()::text;
+  WHERE auth_uid = auth.uid()::text;
 
   -- Get meeting's vibhag_id
   SELECT vibhag_id INTO v_meeting_vibhag_id
@@ -849,15 +759,8 @@ BEGIN
   -- Return meeting minutes
   RETURN QUERY
   SELECT 
-    mm.id,
-    mm.meeting_id,
-    mm.actual_attendees,
-    mm.duration::text,
-    mm.discussion_points,
-    mm.decisions,
-    mm.created_by,
-    mm.created_at,
-    mm.updated_at
+    mm.id, mm.meeting_id, mm.actual_attendees, mm.duration::text,
+    mm.discussion_points, mm.decisions, mm.created_by, mm.created_at, mm.updated_at
   FROM meeting_minutes mm
   WHERE mm.meeting_id = p_meeting_id;
 END;
@@ -966,7 +869,7 @@ BEGIN
   -- Get user ID
   SELECT id INTO v_user_id
   FROM users
-  WHERE firebase_uid = p_firebase_uid;
+  WHERE auth_uid = p_firebase_uid;
   
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'User not found';
@@ -1000,13 +903,13 @@ BEGIN
   RETURN QUERY
   SELECT 
     u.id,
-    u.firebase_uid,
+    u.auth_uid AS firebase_uid,
     u.full_name,
     u.hierarchy_level,
     u.vibhag_id,
     u.phone
   FROM users u
-  WHERE u.firebase_uid = firebase_uid_param
+  WHERE u.auth_uid = firebase_uid_param
   LIMIT 1;
 END;
 $$;
@@ -1038,12 +941,34 @@ $$;
 ALTER FUNCTION "public"."get_user_by_phone"("phone_param" "text") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."get_user_hierarchy_level"("firebase_uid_param" "text") RETURNS integer
+    LANGUAGE "sql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $$
+  SELECT hierarchy_level FROM public.users WHERE auth_uid = firebase_uid_param LIMIT 1;
+$$;
+
+
+ALTER FUNCTION "public"."get_user_hierarchy_level"("firebase_uid_param" "text") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."get_user_registration_type"("firebase_uid_param" "text") RETURNS "public"."registration_type_enum"
+    LANGUAGE "sql" SECURITY DEFINER
+    SET "search_path" TO 'public'
+    AS $$
+  SELECT registration_type FROM public.users WHERE auth_uid = firebase_uid_param LIMIT 1;
+$$;
+
+
+ALTER FUNCTION "public"."get_user_registration_type"("firebase_uid_param" "text") OWNER TO "postgres";
+
+
 CREATE OR REPLACE FUNCTION "public"."get_user_vibhag_id"() RETURNS "uuid"
     LANGUAGE "sql" STABLE SECURITY DEFINER
     AS $$
   SELECT vibhag_id 
   FROM public.users 
-  WHERE firebase_uid = auth.uid()::text
+  WHERE auth_uid = auth.uid()::text
   LIMIT 1;
 $$;
 
@@ -1135,46 +1060,6 @@ $$;
 ALTER FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" "text", "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") OWNER TO "postgres";
 
 
-CREATE OR REPLACE FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" character varying, "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") RETURNS "uuid"
-    LANGUAGE "plpgsql" SECURITY DEFINER
-    SET "search_path" TO 'public'
-    AS $$
-DECLARE
-  v_minutes_id UUID;
-BEGIN
-  -- Insert meeting minutes
-  INSERT INTO public.meeting_minutes (
-    meeting_id,
-    actual_attendees,
-    duration,
-    discussion_points,
-    decisions,
-    created_by
-  ) VALUES (
-    p_meeting_id,
-    p_actual_attendees,
-    p_duration,
-    p_discussion_points,
-    p_decisions,
-    p_created_by
-  )
-  RETURNING id INTO v_minutes_id;
-  
-  -- Update meeting status to completed
-  UPDATE public.meetings 
-  SET 
-    status = 'completed',
-    updated_at = NOW()
-  WHERE id = p_meeting_id;
-  
-  RETURN v_minutes_id;
-END;
-$$;
-
-
-ALTER FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" character varying, "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") OWNER TO "postgres";
-
-
 CREATE OR REPLACE FUNCTION "public"."log_user_changes"() RETURNS "trigger"
     LANGUAGE "plpgsql" SECURITY DEFINER
     AS $$
@@ -1183,15 +1068,10 @@ DECLARE
 BEGIN
     SELECT id INTO current_user_id 
     FROM users 
-    WHERE firebase_uid = auth.uid()::text;
+    WHERE auth_uid = auth.uid()::text;
     
     INSERT INTO audit_logs (
-        user_id,
-        action,
-        table_name,
-        record_id,
-        old_data,
-        new_data
+        user_id, action, table_name, record_id, old_data, new_data
     ) VALUES (
         current_user_id,
         TG_OP,
@@ -1226,7 +1106,7 @@ BEGIN
   -- Get user info
   SELECT id, vibhag_id INTO v_user_id, v_user_vibhag_id
   FROM users
-  WHERE firebase_uid = p_firebase_uid;
+  WHERE auth_uid = p_firebase_uid;
   
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'User not found';
@@ -1240,7 +1120,6 @@ BEGIN
   IF v_meeting_record IS NULL THEN
     INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
     VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'failed', 'Meeting not found', p_device_info);
-    
     RAISE EXCEPTION 'Meeting not found';
   END IF;
   
@@ -1248,7 +1127,6 @@ BEGIN
   IF v_user_vibhag_id != v_meeting_record.vibhag_id THEN
     INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
     VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'failed', 'User not in meeting vibhag', p_device_info);
-    
     RAISE EXCEPTION 'You are not a member of this meeting vibhag';
   END IF;
   
@@ -1262,7 +1140,6 @@ BEGIN
   IF v_qr_record IS NULL THEN
     INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
     VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'invalid_qr', 'QR code not found or inactive', p_device_info);
-    
     RAISE EXCEPTION 'Invalid or inactive QR code';
   END IF;
   
@@ -1270,7 +1147,6 @@ BEGIN
   IF v_qr_record.expires_at < now() THEN
     INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
     VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'expired_qr', 'QR code has expired', p_device_info);
-    
     RAISE EXCEPTION 'QR code has expired. Ask leader to generate a new one.';
   END IF;
   
@@ -1281,7 +1157,6 @@ BEGIN
   ) THEN
     INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
     VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'duplicate', 'Attendance already marked', p_device_info);
-    
     RAISE EXCEPTION 'You have already marked attendance for this meeting';
   END IF;
   
@@ -1297,26 +1172,10 @@ BEGIN
   
   -- Mark attendance
   INSERT INTO meeting_attendance (
-    meeting_id,
-    user_id,
-    check_in_time,
-    status,
-    qr_code_id,
-    qr_verified,
-    device_info,
-    is_manual_entry
-  )
-  VALUES (
-    p_meeting_id,
-    v_user_id,
-    v_check_in_time,
-    v_status,
-    v_qr_record.id,
-    true,
-    p_device_info,
-    false
-  )
-  RETURNING id INTO v_attendance_id;
+    meeting_id, user_id, check_in_time, status, qr_code_id, qr_verified, device_info, is_manual_entry
+  ) VALUES (
+    p_meeting_id, v_user_id, v_check_in_time, v_status, v_qr_record.id, true, p_device_info, false
+  ) RETURNING id INTO v_attendance_id;
   
   -- Log success
   INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, device_info)
@@ -1328,10 +1187,7 @@ BEGIN
     'attendance_id', v_attendance_id,
     'status', v_status,
     'check_in_time', v_check_in_time,
-    'message', CASE 
-      WHEN v_status = 'late' THEN 'Attendance marked (Late)'
-      ELSE 'Attendance marked successfully'
-    END
+    'message', CASE WHEN v_status = 'late' THEN 'Attendance marked (Late)' ELSE 'Attendance marked successfully' END
   );
 END;
 $$;
@@ -1878,7 +1734,7 @@ CREATE OR REPLACE FUNCTION "public"."update_user_firebase_uid"("user_id_param" "
     AS $$
 BEGIN
   UPDATE users 
-  SET firebase_uid = new_firebase_uid, updated_at = NOW()
+  SET auth_uid = new_firebase_uid, updated_at = NOW()
   WHERE id = user_id_param;
 END;
 $$;
@@ -1953,7 +1809,7 @@ SET default_table_access_method = "heap";
 
 CREATE TABLE IF NOT EXISTS "public"."users" (
     "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
-    "firebase_uid" "text" NOT NULL,
+    "auth_uid" "text" NOT NULL,
     "phone" "text" NOT NULL,
     "registration_type" "public"."registration_type_enum" NOT NULL,
     "district" "text",
@@ -1999,6 +1855,7 @@ CREATE TABLE IF NOT EXISTS "public"."users" (
     "zone_id" "uuid",
     "cluster_id" "uuid",
     "mini_cluster_id" "uuid",
+    "account_status" character varying DEFAULT 'ACTIVE'::character varying,
     CONSTRAINT "check_agreement_logic" CHECK ((("agreement_accepted" = false) OR (("agreement_accepted" = true) AND ("agreement_accepted_at" IS NOT NULL)))),
     CONSTRAINT "check_email_format" CHECK ((("email" IS NULL) OR ("email" ~ '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}$'::"text"))),
     CONSTRAINT "check_full_name_length" CHECK ((("char_length"("full_name") >= 2) AND ("char_length"("full_name") <= 255))),
@@ -2071,7 +1928,7 @@ COMMENT ON COLUMN "public"."users"."mini_cluster_id" IS 'For mini-cluster-level 
 
 CREATE OR REPLACE VIEW "public"."active_leaders" AS
  SELECT "id",
-    "firebase_uid",
+    "auth_uid" AS "firebase_uid",
     "phone",
     "full_name",
     "district",
@@ -2422,6 +2279,11 @@ CREATE TABLE IF NOT EXISTS "public"."organizational_units" (
     "mini_cluster_name" character varying(100),
     "village" character varying(100),
     "metadata" "jsonb",
+    "verified_by" "uuid",
+    "verified_at" timestamp with time zone,
+    "verification_notes" "text",
+    "link_status" "text" DEFAULT 'active'::"text",
+    CONSTRAINT "organizational_units_link_status_check" CHECK (("link_status" = ANY (ARRAY['active'::"text", 'pending_parent'::"text"]))),
     CONSTRAINT "organizational_units_type_check" CHECK ((("unit_type")::"text" = ANY ((ARRAY['state'::character varying, 'division'::character varying, 'zone'::character varying, 'cluster'::character varying, 'mini_cluster'::character varying, 'vibhag'::character varying])::"text"[]))),
     CONSTRAINT "organizational_units_verification_status_check" CHECK ((("verification_status")::"text" = ANY (ARRAY[('pending'::character varying)::"text", ('approved'::character varying)::"text", ('verified'::character varying)::"text", ('rejected'::character varying)::"text"])))
 );
@@ -2521,6 +2383,36 @@ CREATE TABLE IF NOT EXISTS "public"."user_fcm_tokens" (
 
 
 ALTER TABLE "public"."user_fcm_tokens" OWNER TO "postgres";
+
+
+CREATE TABLE IF NOT EXISTS "public"."user_invitations" (
+    "id" "uuid" DEFAULT "gen_random_uuid"() NOT NULL,
+    "invited_by" "uuid" NOT NULL,
+    "target_email" "text",
+    "target_phone" "text",
+    "registration_type" "public"."registration_type_enum" NOT NULL,
+    "hierarchy_level" integer NOT NULL,
+    "superior_id" "uuid",
+    "organizational_unit_id" "uuid",
+    "district" "text",
+    "village" "text",
+    "state" "text",
+    "division" "text",
+    "zone" "text",
+    "cluster" "text",
+    "mini_cluster" "text",
+    "invitation_token" "text" NOT NULL,
+    "token_expires_at" timestamp with time zone NOT NULL,
+    "status" "text" DEFAULT 'pending'::"text",
+    "metadata" "jsonb",
+    "created_at" timestamp with time zone DEFAULT "now"(),
+    "accepted_at" timestamp with time zone,
+    CONSTRAINT "check_invitation_contact" CHECK ((("target_email" IS NOT NULL) OR ("target_phone" IS NOT NULL))),
+    CONSTRAINT "user_invitations_status_check" CHECK (("status" = ANY (ARRAY['pending'::"text", 'accepted'::"text", 'expired'::"text", 'revoked'::"text"])))
+);
+
+
+ALTER TABLE "public"."user_invitations" OWNER TO "postgres";
 
 
 CREATE OR REPLACE VIEW "public"."user_statistics" AS
@@ -2828,6 +2720,16 @@ ALTER TABLE ONLY "public"."user_fcm_tokens"
 
 
 
+ALTER TABLE ONLY "public"."user_invitations"
+    ADD CONSTRAINT "user_invitations_invitation_token_key" UNIQUE ("invitation_token");
+
+
+
+ALTER TABLE ONLY "public"."user_invitations"
+    ADD CONSTRAINT "user_invitations_pkey" PRIMARY KEY ("id");
+
+
+
 ALTER TABLE ONLY "public"."user_sessions"
     ADD CONSTRAINT "user_sessions_pkey" PRIMARY KEY ("id");
 
@@ -2844,7 +2746,7 @@ ALTER TABLE ONLY "public"."user_work_assignments"
 
 
 ALTER TABLE ONLY "public"."users"
-    ADD CONSTRAINT "users_firebase_uid_key" UNIQUE ("firebase_uid");
+    ADD CONSTRAINT "users_firebase_uid_key" UNIQUE ("auth_uid");
 
 
 
@@ -3001,6 +2903,10 @@ CREATE INDEX "idx_meetings_date" ON "public"."meetings" USING "btree" ("schedule
 
 
 
+CREATE UNIQUE INDEX "idx_one_active_chairman" ON "public"."users" USING "btree" ("registration_type") WHERE (("registration_type" = 'founderChairman'::"public"."registration_type_enum") AND ("is_active" = true) AND ("deleted_at" IS NULL));
+
+
+
 CREATE INDEX "idx_org_units_active" ON "public"."organizational_units" USING "btree" ("is_active") WHERE ("is_active" = true);
 
 
@@ -3133,7 +3039,7 @@ CREATE INDEX "idx_users_division_id" ON "public"."users" USING "btree" ("divisio
 
 
 
-CREATE INDEX "idx_users_firebase_uid" ON "public"."users" USING "btree" ("firebase_uid") WHERE ("deleted_at" IS NULL);
+CREATE INDEX "idx_users_firebase_uid" ON "public"."users" USING "btree" ("auth_uid") WHERE ("deleted_at" IS NULL);
 
 
 
@@ -3506,12 +3412,17 @@ ALTER TABLE ONLY "public"."attendance_monthly_summary"
 
 
 ALTER TABLE ONLY "public"."organizational_units"
-    ADD CONSTRAINT "organizational_units_head_user_id_fkey" FOREIGN KEY ("head_user_id") REFERENCES "public"."users"("id");
+    ADD CONSTRAINT "organizational_units_head_user_id_fkey" FOREIGN KEY ("head_user_id") REFERENCES "public"."users"("id") ON DELETE SET NULL;
 
 
 
 ALTER TABLE ONLY "public"."organizational_units"
     ADD CONSTRAINT "organizational_units_parent_id_fkey" FOREIGN KEY ("parent_id") REFERENCES "public"."organizational_units"("id");
+
+
+
+ALTER TABLE ONLY "public"."organizational_units"
+    ADD CONSTRAINT "organizational_units_verified_by_fkey" FOREIGN KEY ("verified_by") REFERENCES "public"."users"("id");
 
 
 
@@ -3522,6 +3433,21 @@ ALTER TABLE ONLY "public"."refresh_tokens"
 
 ALTER TABLE ONLY "public"."user_fcm_tokens"
     ADD CONSTRAINT "user_fcm_tokens_user_fkey" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE CASCADE;
+
+
+
+ALTER TABLE ONLY "public"."user_invitations"
+    ADD CONSTRAINT "user_invitations_invited_by_fkey" FOREIGN KEY ("invited_by") REFERENCES "public"."users"("id");
+
+
+
+ALTER TABLE ONLY "public"."user_invitations"
+    ADD CONSTRAINT "user_invitations_organizational_unit_id_fkey" FOREIGN KEY ("organizational_unit_id") REFERENCES "public"."organizational_units"("id");
+
+
+
+ALTER TABLE ONLY "public"."user_invitations"
+    ADD CONSTRAINT "user_invitations_superior_id_fkey" FOREIGN KEY ("superior_id") REFERENCES "public"."users"("id");
 
 
 
@@ -3551,7 +3477,7 @@ ALTER TABLE ONLY "public"."users"
 
 
 ALTER TABLE ONLY "public"."users"
-    ADD CONSTRAINT "users_organizational_unit_id_fkey" FOREIGN KEY ("organizational_unit_id") REFERENCES "public"."organizational_units"("id");
+    ADD CONSTRAINT "users_organizational_unit_id_fkey" FOREIGN KEY ("organizational_unit_id") REFERENCES "public"."organizational_units"("id") ON DELETE SET NULL;
 
 
 
@@ -3637,19 +3563,19 @@ CREATE POLICY "Leaders can update grievances" ON "public"."grievances" FOR UPDAT
 
 CREATE POLICY "Leaders can view vibhag enquiries" ON "public"."business_enquiries" FOR SELECT USING (("vibhag_id" IN ( SELECT "users"."vibhag_id"
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."registration_type" = 'leader'::"public"."registration_type_enum")))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."registration_type" = 'leader'::"public"."registration_type_enum")))));
 
 
 
 CREATE POLICY "Sabhasadh can insert enquiries" ON "public"."business_enquiries" FOR INSERT WITH CHECK (("submitted_by" = ( SELECT "users"."id"
    FROM "public"."users"
-  WHERE ("users"."firebase_uid" = ("auth"."uid"())::"text"))));
+  WHERE ("users"."auth_uid" = ("auth"."uid"())::"text"))));
 
 
 
 CREATE POLICY "Sabhasadh can view own enquiries" ON "public"."business_enquiries" FOR SELECT USING (("submitted_by" IN ( SELECT "users"."id"
    FROM "public"."users"
-  WHERE ("users"."firebase_uid" = ("auth"."uid"())::"text"))));
+  WHERE ("users"."auth_uid" = ("auth"."uid"())::"text"))));
 
 
 
@@ -3699,7 +3625,11 @@ CREATE POLICY "Users can view meeting minutes" ON "public"."meeting_minutes" FOR
 
 
 
-CREATE POLICY "Users manage own tokens" ON "public"."user_fcm_tokens" USING (("user_id" = "auth"."uid"())) WITH CHECK (("user_id" = "auth"."uid"()));
+CREATE POLICY "Users manage own tokens" ON "public"."user_fcm_tokens" USING (("user_id" IN ( SELECT "users"."id"
+   FROM "public"."users"
+  WHERE ("users"."auth_uid" = ("auth"."uid"())::"text")))) WITH CHECK (("user_id" IN ( SELECT "users"."id"
+   FROM "public"."users"
+  WHERE ("users"."auth_uid" = ("auth"."uid"())::"text"))));
 
 
 
@@ -3726,9 +3656,9 @@ ALTER TABLE "public"."grievances" ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "leaders_can_manage_vibhag" ON "public"."vibhags" USING ((("leader_id" = ( SELECT "users"."id"
    FROM "public"."users"
-  WHERE ("users"."firebase_uid" = ("auth"."uid"())::"text"))) OR (EXISTS ( SELECT 1
+  WHERE ("users"."auth_uid" = ("auth"."uid"())::"text"))) OR (EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."hierarchy_level" >= 4))))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."hierarchy_level" >= 4))))));
 
 
 
@@ -3744,29 +3674,29 @@ ALTER TABLE "public"."meeting_minutes" ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "meeting_minutes_delete_policy" ON "public"."meeting_minutes" FOR DELETE USING ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_minutes"."created_by")))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_minutes"."created_by")))));
 
 
 
 CREATE POLICY "meeting_minutes_insert_policy" ON "public"."meeting_minutes" FOR INSERT WITH CHECK ((EXISTS ( SELECT 1
    FROM ("public"."meetings" "m"
-     JOIN "public"."users" "u" ON (("u"."firebase_uid" = ("auth"."uid"())::"text")))
+     JOIN "public"."users" "u" ON (("u"."auth_uid" = ("auth"."uid"())::"text")))
   WHERE (("m"."id" = "meeting_minutes"."meeting_id") AND ("u"."vibhag_id" = "m"."vibhag_id") AND ("u"."id" = "meeting_minutes"."created_by")))));
 
 
 
 CREATE POLICY "meeting_minutes_select_policy" ON "public"."meeting_minutes" FOR SELECT USING ((EXISTS ( SELECT 1
    FROM ("public"."meetings" "m"
-     JOIN "public"."users" "u" ON (("u"."firebase_uid" = ("auth"."uid"())::"text")))
+     JOIN "public"."users" "u" ON (("u"."auth_uid" = ("auth"."uid"())::"text")))
   WHERE (("m"."id" = "meeting_minutes"."meeting_id") AND (("u"."id" = "m"."created_by") OR ("u"."vibhag_id" = "m"."vibhag_id"))))));
 
 
 
 CREATE POLICY "meeting_minutes_update_policy" ON "public"."meeting_minutes" FOR UPDATE USING ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_minutes"."created_by"))))) WITH CHECK ((EXISTS ( SELECT 1
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_minutes"."created_by"))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_minutes"."created_by")))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_minutes"."created_by")))));
 
 
 
@@ -3775,7 +3705,7 @@ ALTER TABLE "public"."meeting_notifications" ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "meeting_notifications_delete_policy" ON "public"."meeting_notifications" FOR DELETE USING ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_notifications"."user_id")))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_notifications"."user_id")))));
 
 
 
@@ -3788,15 +3718,15 @@ CREATE POLICY "meeting_notifications_insert_policy" ON "public"."meeting_notific
 
 CREATE POLICY "meeting_notifications_select_policy" ON "public"."meeting_notifications" FOR SELECT USING ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_notifications"."user_id")))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_notifications"."user_id")))));
 
 
 
 CREATE POLICY "meeting_notifications_update_policy" ON "public"."meeting_notifications" FOR UPDATE USING ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_notifications"."user_id"))))) WITH CHECK ((EXISTS ( SELECT 1
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_notifications"."user_id"))))) WITH CHECK ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_notifications"."user_id")))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meeting_notifications"."user_id")))));
 
 
 
@@ -3805,13 +3735,13 @@ ALTER TABLE "public"."meeting_qr_codes" ENABLE ROW LEVEL SECURITY;
 
 CREATE POLICY "meetings_insert_policy" ON "public"."meetings" FOR INSERT WITH CHECK ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meetings"."created_by") AND ("users"."vibhag_id" IS NOT NULL) AND ("users"."vibhag_id" <> '00000000-0000-0000-0000-000000000000'::"uuid")))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."id" = "meetings"."created_by") AND ("users"."vibhag_id" IS NOT NULL) AND ("users"."vibhag_id" <> '00000000-0000-0000-0000-000000000000'::"uuid")))));
 
 
 
 CREATE POLICY "meetings_select_policy" ON "public"."meetings" FOR SELECT USING ((EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND (("users"."id" = "meetings"."created_by") OR ("users"."vibhag_id" = "meetings"."vibhag_id"))))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND (("users"."id" = "meetings"."created_by") OR ("users"."vibhag_id" = "meetings"."vibhag_id"))))));
 
 
 
@@ -3843,21 +3773,17 @@ CREATE POLICY "users_all_service_role" ON "public"."users" TO "service_role" USI
 
 
 
-CREATE POLICY "users_can_register_below_their_level" ON "public"."users" FOR INSERT WITH CHECK (((("auth"."uid"() IS NULL) AND ("registration_type" = ANY (ARRAY['leader'::"public"."registration_type_enum", 'sabhasadh'::"public"."registration_type_enum", 'secretary'::"public"."registration_type_enum"]))) OR (("auth"."uid"() IS NOT NULL) AND ("hierarchy_level" < ( SELECT "users_1"."hierarchy_level"
-   FROM "public"."users" "users_1"
-  WHERE ("users_1"."firebase_uid" = ("auth"."uid"())::"text")))) OR (("auth"."uid"() IS NOT NULL) AND (EXISTS ( SELECT 1
-   FROM "public"."users" "users_1"
-  WHERE (("users_1"."firebase_uid" = ("auth"."uid"())::"text") AND ("users_1"."registration_type" = 'founderChairman'::"public"."registration_type_enum")))))));
+CREATE POLICY "users_can_register_below_their_level" ON "public"."users" FOR INSERT WITH CHECK (((("auth"."uid"() IS NULL) AND ("registration_type" = ANY (ARRAY['leader'::"public"."registration_type_enum", 'sabhasadh'::"public"."registration_type_enum", 'secretary'::"public"."registration_type_enum"]))) OR (("auth"."uid"() IS NOT NULL) AND ("hierarchy_level" < "public"."get_user_hierarchy_level"(("auth"."uid"())::"text"))) OR (("auth"."uid"() IS NOT NULL) AND ("public"."get_user_registration_type"(("auth"."uid"())::"text") = 'founderChairman'::"public"."registration_type_enum"))));
 
 
 
-CREATE POLICY "users_can_update_subordinates" ON "public"."users" FOR UPDATE USING ((("firebase_uid" = ("auth"."uid"())::"text") OR ("superior_id" = ( SELECT "get_current_user_info"."user_id"
-   FROM "public"."get_current_user_info"() "get_current_user_info"("user_id", "firebase_uid", "registration_type", "vibhag_id", "superior_id"))))) WITH CHECK ((("firebase_uid" = ("auth"."uid"())::"text") OR ("superior_id" = ( SELECT "get_current_user_info"."user_id"
+CREATE POLICY "users_can_update_subordinates" ON "public"."users" FOR UPDATE USING ((("auth_uid" = ("auth"."uid"())::"text") OR ("superior_id" = ( SELECT "get_current_user_info"."user_id"
+   FROM "public"."get_current_user_info"() "get_current_user_info"("user_id", "firebase_uid", "registration_type", "vibhag_id", "superior_id"))))) WITH CHECK ((("auth_uid" = ("auth"."uid"())::"text") OR ("superior_id" = ( SELECT "get_current_user_info"."user_id"
    FROM "public"."get_current_user_info"() "get_current_user_info"("user_id", "firebase_uid", "registration_type", "vibhag_id", "superior_id")))));
 
 
 
-CREATE POLICY "users_can_view_subordinates" ON "public"."users" FOR SELECT USING ((("firebase_uid" = ("auth"."uid"())::"text") OR ("superior_id" = ( SELECT "get_current_user_info"."user_id"
+CREATE POLICY "users_can_view_subordinates" ON "public"."users" FOR SELECT USING ((("auth_uid" = ("auth"."uid"())::"text") OR ("superior_id" = ( SELECT "get_current_user_info"."user_id"
    FROM "public"."get_current_user_info"() "get_current_user_info"("user_id", "firebase_uid", "registration_type", "vibhag_id", "superior_id"))) OR (("vibhag_id" IS NOT NULL) AND ("vibhag_id" = ( SELECT "get_current_user_info"."vibhag_id"
    FROM "public"."get_current_user_info"() "get_current_user_info"("user_id", "firebase_uid", "registration_type", "vibhag_id", "superior_id"))) AND (EXISTS ( SELECT 1
    FROM "public"."get_current_user_info"() "get_current_user_info"("user_id", "firebase_uid", "registration_type", "vibhag_id", "superior_id")
@@ -3867,25 +3793,25 @@ CREATE POLICY "users_can_view_subordinates" ON "public"."users" FOR SELECT USING
 
 CREATE POLICY "users_manage_grievances" ON "public"."grievances" USING ((("submitted_by" = ( SELECT "users"."id"
    FROM "public"."users"
-  WHERE ("users"."firebase_uid" = ("auth"."uid"())::"text"))) OR (EXISTS ( SELECT 1
+  WHERE ("users"."auth_uid" = ("auth"."uid"())::"text"))) OR (EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."hierarchy_level" >= 3))))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."hierarchy_level" >= 3))))));
 
 
 
 CREATE POLICY "users_manage_own_attendance" ON "public"."attendance_records" USING ((("user_id" = ( SELECT "users"."id"
    FROM "public"."users"
-  WHERE ("users"."firebase_uid" = ("auth"."uid"())::"text"))) OR ("user_id" IN ( SELECT "users"."id"
+  WHERE ("users"."auth_uid" = ("auth"."uid"())::"text"))) OR ("user_id" IN ( SELECT "users"."id"
    FROM "public"."users"
   WHERE ("users"."superior_id" = ( SELECT "users_1"."id"
            FROM "public"."users" "users_1"
-          WHERE ("users_1"."firebase_uid" = ("auth"."uid"())::"text"))))) OR ("user_id" IN ( SELECT "users"."id"
+          WHERE ("users_1"."auth_uid" = ("auth"."uid"())::"text"))))) OR ("user_id" IN ( SELECT "users"."id"
    FROM "public"."users"
   WHERE ("users"."leader_id" = ( SELECT "users_1"."id"
            FROM "public"."users" "users_1"
-          WHERE ("users_1"."firebase_uid" = ("auth"."uid"())::"text"))))) OR (EXISTS ( SELECT 1
+          WHERE ("users_1"."auth_uid" = ("auth"."uid"())::"text"))))) OR (EXISTS ( SELECT 1
    FROM "public"."users"
-  WHERE (("users"."firebase_uid" = ("auth"."uid"())::"text") AND ("users"."hierarchy_level" >= 2))))));
+  WHERE (("users"."auth_uid" = ("auth"."uid"())::"text") AND ("users"."hierarchy_level" >= 2))))));
 
 
 
@@ -3899,201 +3825,10 @@ CREATE POLICY "verification_requests_service_role" ON "public"."verification_req
 ALTER TABLE "public"."vibhags" ENABLE ROW LEVEL SECURITY;
 
 
-
-
-ALTER PUBLICATION "supabase_realtime" OWNER TO "postgres";
-
-
 GRANT USAGE ON SCHEMA "public" TO "postgres";
 GRANT USAGE ON SCHEMA "public" TO "anon";
 GRANT USAGE ON SCHEMA "public" TO "authenticated";
 GRANT USAGE ON SCHEMA "public" TO "service_role";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -4241,6 +3976,18 @@ GRANT ALL ON FUNCTION "public"."get_user_by_phone"("phone_param" "text") TO "ser
 
 
 
+GRANT ALL ON FUNCTION "public"."get_user_hierarchy_level"("firebase_uid_param" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."get_user_hierarchy_level"("firebase_uid_param" "text") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_user_hierarchy_level"("firebase_uid_param" "text") TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."get_user_registration_type"("firebase_uid_param" "text") TO "anon";
+GRANT ALL ON FUNCTION "public"."get_user_registration_type"("firebase_uid_param" "text") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."get_user_registration_type"("firebase_uid_param" "text") TO "service_role";
+
+
+
 GRANT ALL ON FUNCTION "public"."get_user_vibhag_id"() TO "anon";
 GRANT ALL ON FUNCTION "public"."get_user_vibhag_id"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."get_user_vibhag_id"() TO "service_role";
@@ -4262,12 +4009,6 @@ GRANT ALL ON FUNCTION "public"."has_meeting_minutes"("p_meeting_id" "uuid") TO "
 GRANT ALL ON FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" "text", "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") TO "anon";
 GRANT ALL ON FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" "text", "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" "text", "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") TO "service_role";
-
-
-
-GRANT ALL ON FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" character varying, "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") TO "anon";
-GRANT ALL ON FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" character varying, "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") TO "authenticated";
-GRANT ALL ON FUNCTION "public"."insert_meeting_minutes"("p_meeting_id" "uuid", "p_actual_attendees" integer, "p_duration" character varying, "p_discussion_points" "jsonb", "p_decisions" "jsonb", "p_created_by" "uuid") TO "service_role";
 
 
 
@@ -4370,27 +4111,6 @@ GRANT ALL ON FUNCTION "public"."update_vibhag_member_count"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."update_vibhags_updated_at"() TO "anon";
 GRANT ALL ON FUNCTION "public"."update_vibhags_updated_at"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."update_vibhags_updated_at"() TO "service_role";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
@@ -4514,6 +4234,12 @@ GRANT ALL ON TABLE "public"."user_fcm_tokens" TO "service_role";
 
 
 
+GRANT ALL ON TABLE "public"."user_invitations" TO "anon";
+GRANT ALL ON TABLE "public"."user_invitations" TO "authenticated";
+GRANT ALL ON TABLE "public"."user_invitations" TO "service_role";
+
+
+
 GRANT ALL ON TABLE "public"."user_statistics" TO "anon";
 GRANT ALL ON TABLE "public"."user_statistics" TO "authenticated";
 GRANT ALL ON TABLE "public"."user_statistics" TO "service_role";
@@ -4562,12 +4288,6 @@ GRANT ALL ON TABLE "public"."work_locations" TO "service_role";
 
 
 
-
-
-
-
-
-
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQUENCES TO "postgres";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQUENCES TO "anon";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON SEQUENCES TO "authenticated";
@@ -4592,30 +4312,6 @@ ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TAB
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "anon";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "authenticated";
 ALTER DEFAULT PRIVILEGES FOR ROLE "postgres" IN SCHEMA "public" GRANT ALL ON TABLES TO "service_role";
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 
