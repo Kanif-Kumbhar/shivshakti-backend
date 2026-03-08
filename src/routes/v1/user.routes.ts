@@ -73,6 +73,9 @@ router.delete('/profile', UserController.deleteAccount);
 // GROUP/VIBHAG ROUTES (NEW) 🆕
 // ========================================
 
+// Get user's organization directory
+router.get('/directory', UserController.getDirectory);
+
 // Get user's group information
 router.get('/my-group', UserController.getMyGroup);
 

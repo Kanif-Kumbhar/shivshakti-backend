@@ -67,9 +67,9 @@ export class UserController {
 
       // ✅ Only get signed URLs for paths that exist
       const [photoSignedUrl, aadhaarSignedUrl, panSignedUrl] = await Promise.all([
-        photoPath ? UserController.getSignedUrl(photoPath, 3600) : Promise.resolve(null),
-        aadhaarPath ? UserController.getSignedUrl(aadhaarPath, 3600) : Promise.resolve(null),
-        panPath ? UserController.getSignedUrl(panPath, 3600) : Promise.resolve(null),
+        photoPath ? UserController.getSignedUrl(photoPath) : Promise.resolve(null),
+        aadhaarPath ? UserController.getSignedUrl(aadhaarPath) : Promise.resolve(null),
+        panPath ? UserController.getSignedUrl(panPath) : Promise.resolve(null),
       ]);
 
       console.log('✅ Signed URLs generated successfully');
@@ -367,7 +367,7 @@ export class UserController {
 
         try {
           const leaderPhotoPath = UserController.extractStoragePath(leaderData.photo_url);
-          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath, 3600);
+          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath);
           profileData.leader_photo_url = leaderPhotoUrl;
           profileData.leaderPhotoUrl = leaderPhotoUrl;
         } catch (photoError: any) {
@@ -497,7 +497,7 @@ export class UserController {
       }
 
       const photoPath = UserController.extractStoragePath(updatedUser.photo_url);
-      const photoSignedUrl = await UserController.getSignedUrl(photoPath, 3600);
+      const photoSignedUrl = await UserController.getSignedUrl(photoPath);
 
       const profileData = {
         user_id: updatedUser.id,
@@ -590,6 +590,129 @@ export class UserController {
   // ========================================
 
   /**
+   * Get user's organization directory
+   * GET /api/v1/user/directory
+   */
+  static async getDirectory(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      // 1. Get current user's org unit and info
+      const { data: user, error: userError } = await supabase
+        .from('users')
+        .select('id, organizational_unit_id, hierarchy_level, vibhag_id')
+        .eq('id', authReq.user.userId)
+        .single();
+
+      if (userError || !user) {
+        ApiResponse.error(res, 'User not found', 404);
+        return;
+      }
+
+      // If user has an org unit, fetch its hierarchy
+      if (user.organizational_unit_id) {
+        // Fetch descendant org units
+        const { data: units, error: unitsError } = await supabase
+          .rpc('get_descendant_org_units', { parent_unit_id: user.organizational_unit_id });
+
+        // Fetch users in those units
+        const { data: users, error: usersError } = await supabase
+          .rpc('get_users_in_org_hierarchy', { parent_unit_id: user.organizational_unit_id });
+
+        if (unitsError) console.error('Error fetching org units:', unitsError);
+        if (usersError) console.error('Error fetching org users:', usersError);
+
+        // Also get the current unit itself
+        const { data: currentUnit } = await supabase
+          .from('organizational_units')
+          .select('id, unit_code, unit_name, unit_type, hierarchy_level, hierarchy_path')
+          .eq('id', user.organizational_unit_id)
+          .single();
+
+        const allUnits = currentUnit ? [currentUnit, ...(units || [])] : (units || []);
+
+        // Also get user's own profile in this directory if not included
+        const allUsers = users || [];
+        const isUserIncluded = allUsers.some((u: any) => u.id === user.id);
+        
+        if (!isUserIncluded) {
+          const { data: me } = await supabase
+            .from('users')
+            .select('id, full_name, registration_type, hierarchy_level, organizational_unit_id')
+            .eq('id', user.id)
+            .single();
+            
+          if (me) {
+            allUsers.unshift({
+               ...me, 
+               unit_name: currentUnit?.unit_name 
+            });
+          }
+        }
+
+        ApiResponse.success(res, {
+          units: allUnits,
+          users: allUsers
+        }, 'Directory fetched successfully');
+        return;
+      } 
+      
+      // Fallback for users without an organizational_unit_id (like basic sabhasadh or leaders tracking specific vibhags)
+      if (user.vibhag_id) {
+        const { data: vibhagUsers, error: vibhagError } = await supabase
+          .from('users')
+          .select('id, full_name, registration_type, hierarchy_level, vibhag_id')
+          .eq('vibhag_id', user.vibhag_id)
+          .is('deleted_at', null)
+          .order('hierarchy_level', { ascending: false });
+          
+        if (vibhagError) {
+          throw vibhagError;
+        }
+        
+        const { data: currentVibhag } = await supabase
+          .from('vibhags')
+          .select('id, vibhag_name')
+          .eq('id', user.vibhag_id)
+          .single();
+
+        const unitList = currentVibhag ? [{
+          id: currentVibhag.id,
+          unit_name: currentVibhag.vibhag_name,
+          unit_type: 'vibhag',
+          hierarchy_level: 0
+        }] : [];
+        
+        const userList = (vibhagUsers || []).map(u => ({
+          ...u,
+          organizational_unit_id: u.vibhag_id,
+          unit_name: currentVibhag?.vibhag_name
+        }));
+
+        ApiResponse.success(res, {
+          units: unitList,
+          users: userList
+        }, 'Directory fetched successfully from Vibhag');
+        return;
+      }
+      
+      // If neither, return empty
+      ApiResponse.success(res, { units: [], users: [] }, 'No directory available');
+      
+    } catch (error: any) {
+      console.error('Directory fetch error:', error);
+      ApiResponse.error(res, `Failed to fetch directory: ${error.message}`, 500);
+    }
+  }
+
+  // ========================================
+
+  /**
    * Get user's group information
    * GET /api/v1/user/my-group
    */
@@ -659,7 +782,7 @@ export class UserController {
 
         if (leader) {
           const leaderPhotoPath = UserController.extractStoragePath(leader.photo_url);
-          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath, 3600);
+          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath);
 
           leaderData = {
             id: leader.id,
@@ -752,7 +875,7 @@ export class UserController {
       const transformedMembers = await Promise.all(
         (members || []).map(async (member) => {
           const photoPath = UserController.extractStoragePath(member.photo_url);
-          const photoUrl = await UserController.getSignedUrl(photoPath, 3600);
+          const photoUrl = await UserController.getSignedUrl(photoPath);
 
           return {
             id: member.id,

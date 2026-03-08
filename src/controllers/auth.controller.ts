@@ -142,6 +142,8 @@ export class AuthController {
           phone: user.phone,
           registration_type: user.registration_type,
           hierarchy_level: user.hierarchy_level,
+          supabase_access_token: authData.session?.access_token,
+          supabase_refresh_token: authData.session?.refresh_token,
           ...tokens,
         },
       });
