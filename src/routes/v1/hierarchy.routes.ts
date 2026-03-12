@@ -4,7 +4,14 @@ import { AuthMiddleware } from '../../middleware/auth.middleware';
 
 const router = Router();
 
-// Validate all routes with Authentication
+// Get organizational units (clusters, mini clusters, vibhags)
+// Publicly accessible for registration flow
+router.get(
+  '/units',
+  HierarchyController.getUnits
+);
+
+// Validate all other routes with Authentication
 router.use(AuthMiddleware.authenticate);
 
 // Top Management Only Middleware 
@@ -38,18 +45,18 @@ router.get(
   HierarchyController.getLevelMembers
 );
 
-// Get organizational units (clusters, mini clusters, vibhags)
-router.get(
-  '/units',
-  requireTopManagement,
-  HierarchyController.getUnits
-);
-
 // Verify or reject an organizational unit (vibhag)
 router.put(
   '/units/:id/verify',
   requireTopManagement,
   HierarchyController.verifyUnit
+);
+
+// Manually trigger superior resolution
+router.post(
+  '/resolve-superiors',
+  requireTopManagement,
+  HierarchyController.resolveSuperiors
 );
 
 export default router;

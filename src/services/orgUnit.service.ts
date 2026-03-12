@@ -110,6 +110,11 @@ export class OrgUnitService {
         .from('organizational_units')
         .update({ parent_id: newUnitId, link_status: 'active' })
         .in('id', childIds);
+
+      // Recursively link children of the newly resolved orphans
+      for (const childId of childIds) {
+        await OrgUnitService.linkOrphanChildren(childId, childLevel, path);
+      }
     }
   }
 

@@ -83,6 +83,7 @@ export class UserController {
         name: user.full_name,
         registration_type: user.registration_type,
         work: user.registration_type,
+        hierarchy_level: user.hierarchy_level,
         address: user.address || null,
         district: user.district || null,
         village: user.village || null,

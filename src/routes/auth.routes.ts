@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { body, param } from 'express-validator';
+import { body, param, query } from 'express-validator';
 import { AuthController } from '../controllers/auth.controller';
 import { AuthMiddleware } from '../middleware/auth.middleware';
 import { ValidatorMiddleware } from '../middleware/validator.middleware';
@@ -25,7 +25,10 @@ router.post(
   loginLimiter,
   ValidatorMiddleware.validate([
     body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
-    body('password').isString().isLength({ min: 6 }).withMessage('Password must be at least 6 characters'),
+    body('password')
+      .isString()
+      .isLength({ min: 6 })
+      .withMessage('Password must be at least 6 characters'),
   ]),
   AuthController.login
 );
@@ -40,13 +43,25 @@ router.post(
   registrationLimiter,
   ValidatorMiddleware.validate([
     body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
-    body('password').isString().isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
-    body('full_name').isString().trim().isLength({ min: 2, max: 255 }).withMessage('Full name must be 2–255 characters'),
+    body('password')
+      .isString()
+      .isLength({ min: 8 })
+      .withMessage('Password must be at least 8 characters'),
+    body('full_name')
+      .isString()
+      .trim()
+      .isLength({ min: 2, max: 255 })
+      .withMessage('Full name must be 2–255 characters'),
     body('registration_type')
       .isIn(['leader', 'groupLeaderAssistant', 'sabhasadh', 'founderChairman'])
-      .withMessage('Invalid registration type. Allowed: leader, groupLeaderAssistant, sabhasadh, founderChairman'),
+      .withMessage(
+        'Invalid registration type. Allowed: leader, groupLeaderAssistant, sabhasadh, founderChairman'
+      ),
     body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
-    body('agreement_accepted').isBoolean().equals('true').withMessage('You must accept the agreement'),
+    body('agreement_accepted')
+      .isBoolean()
+      .equals('true')
+      .withMessage('You must accept the agreement'),
   ]),
   AuthController.registerSelf
 );
@@ -60,12 +75,26 @@ router.post(
   '/activate-account',
   registrationLimiter,
   ValidatorMiddleware.validate([
-    body('invitation_token').isString().trim().notEmpty().withMessage('invitation_token is required'),
+    body('invitation_token')
+      .isString()
+      .trim()
+      .notEmpty()
+      .withMessage('invitation_token is required'),
     body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
-    body('password').isString().isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
-    body('full_name').isString().trim().isLength({ min: 2, max: 255 }).withMessage('Full name is required (2–255 characters)'),
+    body('password')
+      .isString()
+      .isLength({ min: 8 })
+      .withMessage('Password must be at least 8 characters'),
+    body('full_name')
+      .isString()
+      .trim()
+      .isLength({ min: 2, max: 255 })
+      .withMessage('Full name is required (2–255 characters)'),
     body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
-    body('agreement_accepted').isBoolean().equals('true').withMessage('You must accept the agreement'),
+    body('agreement_accepted')
+      .isBoolean()
+      .equals('true')
+      .withMessage('You must accept the agreement'),
   ]),
   AuthController.activateAccount
 );
@@ -108,6 +137,38 @@ router.post(
   AuthController.checkEmail
 );
 
+/**
+ * GET /auth/invitation-info?token=TOKEN
+ * Public — used by the "Activate Account" sheet to pre-fill user details.
+ * ✅ Fixed: added leading slash to path
+ */
+router.get(
+  '/invitation-info',
+  authLimiter,
+  ValidatorMiddleware.validate([
+    query('token')
+      .isString()
+      .trim()
+      .notEmpty()
+      .withMessage('token query parameter is required'),
+  ]),
+  AuthController.getInvitationInfo
+);
+
+/**
+ * GET /auth/lookup-vibhag
+ * Public — look up vibhag details.
+ * ✅ Fixed: removed double /auth/ prefix
+ */
+router.get('/lookup-vibhag', AuthController.lookupVibhag);
+
+/**
+ * GET /auth/lookup-mini-cluster-heads
+ * Public — look up mini cluster heads.
+ * ✅ Fixed: removed double /auth/ prefix
+ */
+router.get('/lookup-mini-cluster-heads', AuthController.lookupMiniClusterHeads);
+
 // ─────────────────────────────────────────────────────────────
 // PROTECTED ROUTES — Invitation Management
 // ─────────────────────────────────────────────────────────────
@@ -123,7 +184,10 @@ router.post(
   AuthMiddleware.canCreateUser(),
   strictLimiter,
   ValidatorMiddleware.validate([
-    body('registration_type').isString().notEmpty().withMessage('registration_type is required'),
+    body('registration_type')
+      .isString()
+      .notEmpty()
+      .withMessage('registration_type is required'),
     body('target_email')
       .optional()
       .isEmail()
