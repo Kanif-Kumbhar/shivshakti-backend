@@ -149,4 +149,26 @@ router.put(
   UserController.updateMemberStatus
 );
 
+// ========================================
+// CHAIRMAN VERIFICATION ROUTES 👑
+// ========================================
+
+router.get(
+  '/verification/pending-leaders',
+  AuthMiddleware.requireRole('founderChairman'),
+  UserController.getPendingLeaders
+);
+
+router.post(
+  '/verification/verify-leader',
+  AuthMiddleware.requireRole('founderChairman'),
+  ValidatorMiddleware.validate([
+    body('leader_id').optional().isString().notEmpty(),
+    body('leaderId').optional().isString().notEmpty(),
+    body('status').isString().isIn(['approved', 'rejected']),
+    body('reason').optional().isString().trim(),
+  ]),
+  UserController.verifyLeader
+);
+
 export default router;

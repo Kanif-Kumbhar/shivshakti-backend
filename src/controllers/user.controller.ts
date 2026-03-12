@@ -1667,4 +1667,131 @@ export class UserController {
       ApiResponse.error(res, `Failed to fetch stats: ${error.message}`, 500);
     }
   }
+
+  // ========================================
+  // CHAIRMAN VERIFICATION ROUTES 👑
+  // ========================================
+
+  /**
+   * Get all pending leaders (Chairman only)
+   * GET /api/v1/user/verification/pending-leaders
+   */
+  static async getPendingLeaders(req: Request, res: Response): Promise<void> {
+    try {
+      console.log('👑 [Chairman] Fetching pending leaders...');
+      
+      const { data: leaders, error, count } = await supabase
+        .from('users')
+        .select(`
+          id,
+          full_name,
+          phone,
+          registration_type,
+          hierarchy_level,
+          district,
+          village,
+          photo_url,
+          aadhaar_url,
+          pan_url,
+          created_at,
+          verification_status,
+          is_active,
+          vibhag_id
+        `, { count: 'exact' })
+        .eq('registration_type', 'leader')
+        .eq('verification_status', 'pending')
+        .is('deleted_at', null)
+        .order('created_at', { ascending: true });
+
+      if (error) {
+        console.error('❌ Supabase error in getPendingLeaders:', error);
+        throw error;
+      }
+
+      console.log(`📊 Found ${leaders?.length || 0} pending leaders (Total count: ${count})`);
+      if (leaders && leaders.length > 0) {
+        console.log('📝 Sample leader:', leaders[0].full_name, 'Status:', leaders[0].verification_status);
+      }
+
+      const transformedLeaders = await Promise.all(
+        (leaders || []).map((leader) => UserController.transformUserWithSignedUrls(leader))
+      );
+
+      ApiResponse.success(res, transformedLeaders, 'Pending leaders fetched successfully');
+    } catch (error: any) {
+      console.error('❌ Get pending leaders error:', error);
+      ApiResponse.error(res, `Failed to fetch pending leaders: ${error.message}`, 500);
+    }
+  }
+
+  /**
+   * Approve or reject a leader candidate (Chairman only)
+   * POST /api/v1/user/verification/verify-leader
+   */
+  static async verifyLeader(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+      const chairmanId = authReq.user?.userId;
+
+      const { leader_id, leaderId, status, reason } = req.body;
+      const targetLeaderId = leader_id || leaderId;
+      const newStatus = status?.toLowerCase(); // 'approved' or 'rejected'
+
+      if (!targetLeaderId || !['approved', 'rejected'].includes(newStatus)) {
+        ApiResponse.error(res, 'Leader ID and valid status (approved/rejected) are required', 400);
+        return;
+      }
+
+      // 1. Get Chairman's name for notes
+      const { data: chairman } = await supabase
+        .from('users')
+        .select('full_name')
+        .eq('id', chairmanId)
+        .single();
+
+      // 2. Update User record
+      const isApproved = newStatus === 'approved';
+      const { data: updatedUser, error: userError } = await supabase
+        .from('users')
+        .update({
+          is_verified: isApproved,
+          verification_status: newStatus,
+          verified_by: chairmanId,
+          verified_at: new Date().toISOString(),
+          verification_notes: `${isApproved ? 'Approved' : 'Rejected'} by Chairman: ${chairman?.full_name || 'Chairman'}${reason ? '\nReason: ' + reason : ''}`,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', targetLeaderId)
+        .select()
+        .single();
+
+      if (userError) throw userError;
+
+      // 3. If approved, also approve their associated Vibhag
+      if (isApproved) {
+        await supabase
+          .from('vibhags')
+          .update({
+            verification_status: 'approved',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('leader_id', targetLeaderId);
+      } else {
+        // If rejected, mark vibhag as rejected too
+        await supabase
+          .from('vibhags')
+          .update({
+            verification_status: 'rejected',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('leader_id', targetLeaderId);
+      }
+
+      const transformedUser = await UserController.transformUserWithSignedUrls(updatedUser);
+      ApiResponse.success(res, transformedUser, `Leader ${newStatus} successfully`);
+    } catch (error: any) {
+      console.error('Verify leader error:', error);
+      ApiResponse.error(res, `Failed to verify leader: ${error.message}`, 500);
+    }
+  }
 }
