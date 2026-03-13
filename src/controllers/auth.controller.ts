@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { supabase } from '../config/supabase.config';
+import { supabase, supabaseAdmin} from '../config/supabase.config';
 import { JWTUtil } from '../utils/jwt.util';
 import { Validators } from '../utils/validators.util';
 import { InvitationService } from '../services/invitation.service';
@@ -181,389 +181,363 @@ export class AuthController {
    * and the founder chairman (requires activation code).
    */
   static async registerSelf(req: Request, res: Response): Promise<void> {
-    try {
-      const {
-        email,
-        password,
-        full_name,
-        phone,
-        registration_type,
-        district,
-        village,
-        vibhag_id,
-        leader_id,
-        mini_cluster_head_id, // NEW — optional, sent when leader picks an MC Head
-        dob,
-        gender,
-        address,
-        aadhaar_url,
-        photo_url,
-        pin_hash,
-        encrypted_recovery_key,
-        recovery_key_salt,
-        agreement_accepted,
-        chairman_activation_code,
-      } = req.body;
+  try {
+    const {
+      email,
+      password,
+      full_name,
+      phone,
+      registration_type,
+      district,
+      village,
+      vibhag_id,
+      leader_id,
+      mini_cluster_head_id,
+      dob,
+      gender,
+      address,
+      aadhaar_url,
+      photo_url,
+      pin_hash,
+      encrypted_recovery_key,
+      recovery_key_salt,
+      agreement_accepted,
+      chairman_activation_code,
+    } = req.body;
 
-      // ── Validate registration_type ───────────────────────
-      const isChairman = registration_type === CHAIRMAN_ROLE;
-      const isSelfRegAllowed =
-        isChairman || SELF_REGISTER_ROLES.includes(registration_type as RegistrationType);
+    // ── Validate registration_type ───────────────────────
+    const isChairman = registration_type === CHAIRMAN_ROLE;
+    const isSelfRegAllowed =
+      isChairman || SELF_REGISTER_ROLES.includes(registration_type as RegistrationType);
 
-      if (!isSelfRegAllowed) {
-        res.status(403).json({
+    if (!isSelfRegAllowed) {
+      res.status(403).json({
+        success: false,
+        message: `Self-registration is not allowed for role "${registration_type}". You must be invited by your superior.`,
+      });
+      return;
+    }
+
+    // ── Chairman guard ────────────────────────────────────
+    if (isChairman) {
+      const expectedCode = process.env.CHAIRMAN_ACTIVATION_CODE;
+      if (!expectedCode || !chairman_activation_code || chairman_activation_code !== expectedCode) {
+        res.status(403).json({ success: false, message: 'Invalid chairman activation code.' });
+        return;
+      }
+
+      const { data: existingChairman } = await supabaseAdmin
+        .from('users')
+        .select('id')
+        .eq('registration_type', 'founderChairman')
+        .eq('is_active', true)
+        .is('deleted_at', null)
+        .maybeSingle();
+
+      if (existingChairman) {
+        res.status(409).json({
           success: false,
-          message: `Self-registration is not allowed for role "${registration_type}". You must be invited by your superior.`,
+          message: 'A Chairman account already exists. There can only be one active Chairman.',
+        });
+        return;
+      }
+    }
+
+    // ── Required fields ──────────────────────────────────
+    if (!email || !password || !full_name || !registration_type) {
+      res.status(400).json({
+        success: false,
+        message: 'email, password, full_name, and registration_type are required',
+      });
+      return;
+    }
+
+    if (!agreement_accepted) {
+      res.status(400).json({ success: false, message: 'You must accept the agreement to register.' });
+      return;
+    }
+
+    if (!pin_hash) {
+      res.status(400).json({ success: false, message: 'PIN is required to secure your account.' });
+      return;
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
+    const normalizedPhone = AuthController.normalizePhone(phone);
+
+    if (!isChairman && !normalizedPhone) {
+      res.status(400).json({ success: false, message: 'Phone number is required.' });
+      return;
+    }
+
+    // ── Duplicate email check ────────────────────────────
+    const { data: existingEmail } = await supabaseAdmin
+      .from('users')
+      .select('id')
+      .eq('email', normalizedEmail)
+      .is('deleted_at', null)
+      .maybeSingle();
+
+    if (existingEmail) {
+      res.status(409).json({
+        success: false,
+        message: 'This email is already registered. Please login instead.',
+      });
+      return;
+    }
+
+    // ── Duplicate phone check ────────────────────────────
+    if (normalizedPhone) {
+      const { data: existingPhone } = await supabaseAdmin
+        .from('users')
+        .select('id')
+        .eq('phone', normalizedPhone)
+        .is('deleted_at', null)
+        .maybeSingle();
+
+      if (existingPhone) {
+        res.status(409).json({ success: false, message: 'This phone number is already registered.' });
+        return;
+      }
+    }
+
+    // ── Leader: validate vibhag + optional MC Head ────────
+    if (registration_type === RegistrationType.LEADER) {
+      if (!district || !village) {
+        res.status(400).json({
+          success: false,
+          message: 'District and village name are required for Leader registration.',
         });
         return;
       }
 
-      // ── Chairman guard ────────────────────────────────────
-      if (isChairman) {
-        const expectedCode = process.env.CHAIRMAN_ACTIVATION_CODE;
-        if (
-          !expectedCode ||
-          !chairman_activation_code ||
-          chairman_activation_code !== expectedCode
-        ) {
-          res.status(403).json({ success: false, message: 'Invalid chairman activation code.' });
-          return;
-        }
+      const { data: existingVibhag } = await supabaseAdmin
+        .from('vibhags')
+        .select('id')
+        .eq('district', district)
+        .eq('vibhag_name', village)
+        .is('deleted_at', null)
+        .maybeSingle();
 
-        const { data: existingChairman } = await supabase
+      if (existingVibhag) {
+        res.status(409).json({
+          success: false,
+          message: `A vibhag named "${village}" already exists in ${district}. Please use a different village name.`,
+        });
+        return;
+      }
+
+      if (mini_cluster_head_id) {
+        const { data: mcHead } = await supabaseAdmin
           .from('users')
-          .select('id')
-          .eq('registration_type', 'founderChairman')
+          .select('id, hierarchy_level, is_active, organizational_unit_id')
+          .eq('id', mini_cluster_head_id)
+          .eq('hierarchy_level', 1)
           .eq('is_active', true)
           .is('deleted_at', null)
           .maybeSingle();
 
-        if (existingChairman) {
-          res.status(409).json({
+        if (!mcHead) {
+          res.status(400).json({
             success: false,
-            message: 'A Chairman account already exists. There can only be one active Chairman.',
+            message: 'Selected Mini Cluster Head not found or inactive.',
           });
           return;
         }
       }
+    }
 
-      // ── Required fields ──────────────────────────────────
-      if (!email || !password || !full_name || !registration_type) {
+    // ── Sabhasadh / LeaderAssistant: validate vibhag ─────
+    if (
+      registration_type === RegistrationType.SABHASADH ||
+      registration_type === RegistrationType.LEADERASSISTANT
+    ) {
+      if (!vibhag_id && !(district && village)) {
         res.status(400).json({
           success: false,
-          message: 'email, password, full_name, and registration_type are required',
+          message: 'Please provide either vibhag_id or both district and village.',
         });
         return;
       }
 
-      if (!agreement_accepted) {
-        res
-          .status(400)
-          .json({ success: false, message: 'You must accept the agreement to register.' });
-        return;
-      }
-
-      // Documents are now optional during initial registration (deferred upload flow)
-
-      if (!pin_hash) {
-        res
-          .status(400)
-          .json({ success: false, message: 'PIN is required to secure your account.' });
-        return;
-      }
-
-      const normalizedEmail = email.toLowerCase().trim();
-      const normalizedPhone = AuthController.normalizePhone(phone);
-
-      if (!isChairman && !normalizedPhone) {
-        res.status(400).json({ success: false, message: 'Phone number is required.' });
-        return;
-      }
-
-      // ── Duplicate email check ────────────────────────────
-      const { data: existingEmail } = await supabase
-        .from('users')
-        .select('id')
-        .eq('email', normalizedEmail)
-        .is('deleted_at', null)
-        .maybeSingle();
-
-      if (existingEmail) {
-        res.status(409).json({
-          success: false,
-          message: 'This email is already registered. Please login instead.',
-        });
-        return;
-      }
-
-      // ── Duplicate phone check ────────────────────────────
-      if (normalizedPhone) {
-        const { data: existingPhone } = await supabase
-          .from('users')
-          .select('id')
-          .eq('phone', normalizedPhone)
-          .is('deleted_at', null)
-          .maybeSingle();
-
-        if (existingPhone) {
-          res
-            .status(409)
-            .json({ success: false, message: 'This phone number is already registered.' });
-          return;
-        }
-      }
-
-      // ── Leader: validate vibhag + optional MC Head ────────
-      if (registration_type === RegistrationType.LEADER) {
-        if (!district || !village) {
-          res.status(400).json({
-            success: false,
-            message: 'District and village name are required for Leader registration.',
-          });
-          return;
-        }
-
-        const { data: existingVibhag } = await supabase
+      if (!vibhag_id && district && village) {
+        const { data: matchedVibhag } = await supabaseAdmin
           .from('vibhags')
-          .select('id')
+          .select('id, leader_id, is_active')
           .eq('district', district)
           .eq('vibhag_name', village)
+          .eq('is_active', true)
           .is('deleted_at', null)
           .maybeSingle();
 
-        if (existingVibhag) {
-          res.status(409).json({
+        if (!matchedVibhag) {
+          res.status(404).json({
             success: false,
-            message: `A vibhag named "${village}" already exists in ${district}. Please use a different village name.`,
+            message: `No active vibhag found for "${village}" in ${district}. Ask your Group Leader to register first.`,
           });
           return;
         }
 
-        // Validate MC Head if provided
-        if (mini_cluster_head_id) {
-          const { data: mcHead } = await supabase
-            .from('users')
-            .select('id, hierarchy_level, is_active, organizational_unit_id')
-            .eq('id', mini_cluster_head_id)
-            .eq('hierarchy_level', 1)
-            .eq('is_active', true)
-            .is('deleted_at', null)
-            .maybeSingle();
-
-          if (!mcHead) {
-            res.status(400).json({
-              success: false,
-              message: 'Selected Mini Cluster Head not found or inactive.',
-            });
-            return;
-          }
-        }
+        req.body.vibhag_id = matchedVibhag.id;
+        req.body.leader_id = matchedVibhag.leader_id;
       }
+    }
 
-      // ── Sabhasadh / LeaderAssistant: validate vibhag ─────
-      if (
-        registration_type === RegistrationType.SABHASADH ||
-        registration_type === RegistrationType.LEADERASSISTANT
-      ) {
-        if (!vibhag_id && !(district && village)) {
-          res.status(400).json({
-            success: false,
-            message: 'Please provide either vibhag_id or both district and village.',
-          });
-          return;
-        }
+    // ── Create Supabase Auth account ──────────────────────
+    // NOTE: supabase (not supabaseAdmin) is intentional here — auth.admin calls stay on original client
+    const { data: authUser, error: authError } = await supabase.auth.admin.createUser({
+      email: normalizedEmail,
+      password,
+      email_confirm: true,
+    });
 
-        // Resolve vibhag by district+village if vibhag_id not directly given
-        if (!vibhag_id && district && village) {
-          const { data: matchedVibhag } = await supabase
-            .from('vibhags')
-            .select('id, leader_id, is_active')
-            .eq('district', district)
-            .eq('vibhag_name', village)
-            .eq('is_active', true)
-            .is('deleted_at', null)
-            .maybeSingle();
-
-          if (!matchedVibhag) {
-            res.status(404).json({
-              success: false,
-              message: `No active vibhag found for "${village}" in ${district}. Ask your Group Leader to register first.`,
-            });
-            return;
-          }
-
-          // Write back to req.body for use in INSERT below
-          req.body.vibhag_id = matchedVibhag.id;
-          req.body.leader_id = matchedVibhag.leader_id;
-        }
-      }
-
-      // ── Create Supabase Auth account ──────────────────────
-      const { data: authUser, error: authError } = await supabase.auth.admin.createUser({
-        email: normalizedEmail,
-        password,
-        email_confirm: true,
+    if (authError || !authUser.user) {
+      const isDuplicateAuth = authError?.message?.toLowerCase().includes('already');
+      res.status(isDuplicateAuth ? 409 : 500).json({
+        success: false,
+        message: isDuplicateAuth
+          ? 'This email is already registered in authentication. Please login instead.'
+          : `Failed to create account: ${authError?.message ?? 'unknown error'}`,
       });
+      return;
+    }
 
-      if (authError || !authUser.user) {
-        const isDuplicateAuth = authError?.message?.toLowerCase().includes('already');
-        res.status(isDuplicateAuth ? 409 : 500).json({
-          success: false,
-          message: isDuplicateAuth
-            ? 'This email is already registered in authentication. Please login instead.'
-            : `Failed to create account: ${authError?.message ?? 'unknown error'}`,
-        });
-        return;
-      }
+    const authUid = authUser.user.id;
 
-      const authUid = authUser.user.id;
+    const resolvedVibhagId: string | null = req.body.vibhag_id ?? null;
+    const resolvedLeaderId: string | null = req.body.leader_id ?? null;
 
-      // Resolve final vibhag + leader from req.body
-      // (may have been overwritten above for sabhasadh district+village path)
-      const resolvedVibhagId: string | null = req.body.vibhag_id ?? null;
-      const resolvedLeaderId: string | null = req.body.leader_id ?? null;
+    const isSabhasadh = registration_type === RegistrationType.SABHASADH;
+    const isLeader = registration_type === RegistrationType.LEADER;
+    const hierarchyLevel = isChairman ? 7 : 0;
 
-      // ── Build superior + resolution fields ───────────────
-      const isSabhasadh = registration_type === RegistrationType.SABHASADH;
-      const isLeader = registration_type === RegistrationType.LEADER;
-      const hierarchyLevel = isChairman ? 7 : 0;
+    const superiorId: string | null = isSabhasadh
+      ? (resolvedLeaderId ?? null)
+      : isLeader
+        ? (mini_cluster_head_id ?? null)
+        : null;
 
-      // Sabhasadh → superior is the leader of their vibhag
-      // Leader    → superior is the MC Head they picked (or null = pending)
-      // Others    → null
-      const superiorId: string | null = isSabhasadh
-        ? (resolvedLeaderId ?? null)
-        : isLeader
-          ? (mini_cluster_head_id ?? null)
-          : null;
+    const superiorResolutionStatus: string =
+      isLeader && !mini_cluster_head_id ? 'pending' : 'resolved';
 
-      const superiorResolutionStatus: string =
-        isLeader && !mini_cluster_head_id ? 'pending' : 'resolved';
+    const intendedSuperiorLevel: number | null = isLeader && !mini_cluster_head_id ? 1 : null;
 
-      const intendedSuperiorLevel: number | null = isLeader && !mini_cluster_head_id ? 1 : null;
+    // ── Insert user record (supabaseAdmin bypasses RLS) ──
+    const { data: newUser, error: insertError } = await supabaseAdmin
+      .from('users')
+      .insert({
+        auth_uid: authUid,
+        full_name,
+        email: normalizedEmail,
+        phone: normalizedPhone ?? `NO_PHONE_${normalizedEmail}`,
+        registration_type,
+        hierarchy_level: hierarchyLevel,
+        district: district ?? null,
+        village: village ?? null,
+        address: address ?? null,
+        dob: dob ?? null,
+        gender: gender ?? null,
+        aadhaar_url: aadhaar_url ?? null,
+        photo_url: photo_url ?? null,
+        pin_hash,
+        encrypted_recovery_key: encrypted_recovery_key ?? null,
+        recovery_key_salt: recovery_key_salt ?? null,
+        agreement_accepted: true,
+        agreement_accepted_at: new Date().toISOString(),
+        vibhag_id: resolvedVibhagId,
+        leader_id: resolvedLeaderId,
+        superior_id: superiorId,
+        superior_resolution_status: superiorResolutionStatus,
+        intended_superior_level: intendedSuperiorLevel,
+        is_active: true,
+        is_verified: isChairman || isSabhasadh,
+        verification_status: isChairman || isSabhasadh ? 'approved' : 'pending',
+        verified_by: isSabhasadh ? (resolvedLeaderId ?? null) : null,
+        verified_at: isChairman || isSabhasadh ? new Date().toISOString() : null,
+      })
+      .select('id, email, phone, full_name, registration_type, hierarchy_level, is_verified, verification_status')
+      .single();
 
-      // ── Insert user record ───────────────────────────────
-      const { data: newUser, error: insertError } = await supabase
-        .from('users')
+    if (insertError || !newUser) {
+      await supabase.auth.admin.deleteUser(authUid);
+      res.status(500).json({
+        success: false,
+        message: `Failed to create user profile: ${insertError?.message ?? 'unknown error'}`,
+      });
+      return;
+    }
+
+    // ── For Leader: create vibhag + optionally link MC Head org unit ──
+    if (isLeader) {
+      const { data: newVibhag, error: vibhagError } = await supabaseAdmin
+        .from('vibhags')
         .insert({
-          auth_uid: authUid,
-          full_name,
-          email: normalizedEmail,
-          phone: normalizedPhone ?? `NO_PHONE_${normalizedEmail}`,
-          registration_type,
-          hierarchy_level: hierarchyLevel,
-          district: district ?? null,
-          village: village ?? null,
-          address: address ?? null,
-          dob: dob ?? null,
-          gender: gender ?? null,
-          aadhaar_url: aadhaar_url ?? null,
-          photo_url: photo_url ?? null,
-          pin_hash,
-          encrypted_recovery_key: encrypted_recovery_key ?? null,
-          recovery_key_salt: recovery_key_salt ?? null,
-          agreement_accepted: true,
-          agreement_accepted_at: new Date().toISOString(),
-          vibhag_id: resolvedVibhagId,
-          leader_id: resolvedLeaderId,
-          superior_id: superiorId,
-          superior_resolution_status: superiorResolutionStatus,
-          intended_superior_level: intendedSuperiorLevel,
+          vibhag_name: village,
+          district,
+          leader_id: newUser.id,
           is_active: true,
-          // Sabhasadh auto-verified (Leader vouches implicitly via vibhag match)
-          // Chairman auto-verified
-          // Leader is pending — MC Head or admin must verify
-          is_verified: isChairman || isSabhasadh,
-          verification_status: isChairman || isSabhasadh ? 'approved' : 'pending',
-          verified_by: isSabhasadh ? (resolvedLeaderId ?? null) : null,
-          verified_at: isChairman || isSabhasadh ? new Date().toISOString() : null,
+          verification_status: 'pending',
+          total_members: 1,
         })
-        .select('id, email, phone, full_name, registration_type, hierarchy_level, is_verified, verification_status')
+        .select('id')
         .single();
 
-      if (insertError || !newUser) {
+      if (vibhagError || !newVibhag) {
+        await supabaseAdmin.from('users').delete().eq('id', newUser.id);
         await supabase.auth.admin.deleteUser(authUid);
         res.status(500).json({
           success: false,
-          message: `Failed to create user profile: ${insertError?.message ?? 'unknown error'}`,
+          message: 'Failed to create your vibhag. Please try again.',
         });
         return;
       }
 
-      // ── For Leader: create vibhag + optionally link MC Head org unit ──
-      if (isLeader) {
-        const { data: newVibhag, error: vibhagError } = await supabase
-          .from('vibhags')
-          .insert({
-            vibhag_name: village,
-            district,
-            leader_id: newUser.id,
-            is_active: true,
-            verification_status: 'pending',
-            total_members: 1,
-          })
-          .select('id')
-          .single();
+      const updatePayload: Record<string, any> = { vibhag_id: newVibhag.id };
 
-        if (vibhagError || !newVibhag) {
-          await supabase.from('users').delete().eq('id', newUser.id);
-          await supabase.auth.admin.deleteUser(authUid);
-          res.status(500).json({
-            success: false,
-            message: 'Failed to create your vibhag. Please try again.',
-          });
-          return;
+      if (mini_cluster_head_id) {
+        const { data: mcHead } = await supabaseAdmin
+          .from('users')
+          .select('organizational_unit_id')
+          .eq('id', mini_cluster_head_id)
+          .maybeSingle();
+
+        if (mcHead?.organizational_unit_id) {
+          updatePayload.organizational_unit_id = mcHead.organizational_unit_id;
         }
-
-        // Link vibhag back to user
-        const updatePayload: Record<string, any> = { vibhag_id: newVibhag.id };
-
-        // If leader selected a MC Head, copy their org unit id onto the leader
-        // so the sync_vibhag_to_org_unit trigger resolves the parent correctly
-        if (mini_cluster_head_id) {
-          const { data: mcHead } = await supabase
-            .from('users')
-            .select('organizational_unit_id')
-            .eq('id', mini_cluster_head_id)
-            .maybeSingle();
-
-          if (mcHead?.organizational_unit_id) {
-            updatePayload.organizational_unit_id = mcHead.organizational_unit_id;
-          }
-        }
-
-        await supabase.from('users').update(updatePayload).eq('id', newUser.id);
       }
 
-      const tokens = await AuthController.issueTokens(newUser.id, newUser.phone, newUser.email);
-
-      res.status(201).json({
-        success: true,
-        message: isChairman
-          ? 'Chairman account created successfully.'
-          : isSabhasadh
-            ? 'Welcome! Your account has been verified and you are now part of your vibhag.'
-            : isLeader
-              ? mini_cluster_head_id
-                ? 'Account created. Your registration is pending verification by your Mini Cluster Head.'
-                : 'Account created. Your registration is pending verification by an administrator.'
-              : `Account created. Your registration is pending verification by your leader.`,
-        data: {
-          user_id: newUser.id,
-          full_name: newUser.full_name,
-          email: newUser.email,
-          phone: newUser.phone,
-          registration_type: newUser.registration_type,
-          hierarchy_level: newUser.hierarchy_level,
-          is_verified: isChairman || isSabhasadh,
-          verification_status: isChairman || isSabhasadh ? 'approved' : 'pending',
-          ...tokens,
-        },
-      });
-    } catch (error: any) {
-      AuthController.handleError(error, res);
+      await supabaseAdmin.from('users').update(updatePayload).eq('id', newUser.id);
     }
+
+    const tokens = await AuthController.issueTokens(newUser.id, newUser.phone, newUser.email);
+
+    res.status(201).json({
+      success: true,
+      message: isChairman
+        ? 'Chairman account created successfully.'
+        : isSabhasadh
+          ? 'Welcome! Your account has been verified and you are now part of your vibhag.'
+          : isLeader
+            ? mini_cluster_head_id
+              ? 'Account created. Your registration is pending verification by your Mini Cluster Head.'
+              : 'Account created. Your registration is pending verification by an administrator.'
+            : 'Account created. Your registration is pending verification by your leader.',
+      data: {
+        user_id: newUser.id,
+        full_name: newUser.full_name,
+        email: newUser.email,
+        phone: newUser.phone,
+        registration_type: newUser.registration_type,
+        hierarchy_level: newUser.hierarchy_level,
+        is_verified: isChairman || isSabhasadh,
+        verification_status: isChairman || isSabhasadh ? 'approved' : 'pending',
+        ...tokens,
+      },
+    });
+  } catch (error: any) {
+    AuthController.handleError(error, res);
   }
+}
 
   // ─────────────────────────────────────────────────────────
 // POST /auth/invite-user
