@@ -1,4 +1,4 @@
-import supabase from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 import { logger } from '../utils/logger.util';
 
 export interface ISession {
@@ -13,7 +13,7 @@ export interface ISession {
 export class SessionService {
   static async createSession(session: ISession): Promise<void> {
     try {
-      const { error } = await supabase.from('user_sessions').upsert([
+      const { error } = await supabaseAdmin.from('user_sessions').upsert([
         {
           user_id: session.userId,
           device_id: session.deviceId,
@@ -82,7 +82,7 @@ export class SessionService {
 
   static async revokeAllSessions(userId: string, exceptDeviceId?: string): Promise<void> {
     try {
-      let query = supabase.from('user_sessions').delete().eq('user_id', userId);
+      let query = supabaseAdmin.from('user_sessions').delete().eq('user_id', userId);
 
       if (exceptDeviceId) {
         query = query.neq('device_id', exceptDeviceId);

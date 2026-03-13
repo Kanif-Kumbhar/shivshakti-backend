@@ -1,5 +1,5 @@
 import { Response } from 'express';
-import { supabase } from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 import { ApiResponse } from '../utils/apiResponse.util';
 import { logger } from '../utils/logger.util';
 import { WorkLocationService } from '../services/workLocation.service';
@@ -258,7 +258,7 @@ export class AttendanceController {
         });
 
         if (!geofenceResult.withinGeofence) {
-          await supabase.from('attendance_logs').insert({
+          await supabaseAdmin.from('attendance_logs').insert({
             user_id: userId,
             punch_type: 'in',
             result: 'failed',
@@ -335,7 +335,7 @@ export class AttendanceController {
 
       if (error) throw error;
 
-      await supabase.from('attendance_logs').insert({
+      await supabaseAdmin.from('attendance_logs').insert({
         user_id: userId,
         punch_type: 'in',
         result: 'success',
@@ -475,7 +475,7 @@ export class AttendanceController {
 
       if (error) throw error;
 
-      await supabase.from('attendance_logs').insert({
+      await supabaseAdmin.from('attendance_logs').insert({
         user_id: userId,
         punch_type: 'out',
         result: 'success',
