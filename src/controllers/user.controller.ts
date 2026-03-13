@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { ApiResponse } from '../utils/apiResponse.util';
-import { supabase } from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 
 interface AuthRequest extends Request {
   user?: {
@@ -1680,7 +1680,7 @@ export class UserController {
     try {
       console.log('👑 [Chairman] Fetching pending leaders...');
       
-      const { data: leaders, error, count } = await supabase
+      const { data: leaders, error, count } = await supabaseAdmin  // ← CHANGE THIS
         .from('users')
         .select(`
           id,
