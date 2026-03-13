@@ -8,6 +8,8 @@ export interface InvitationData {
   registration_type: string;
   hierarchy_level: number;
   superior_id?: string;
+  superior_resolution_status?: 'resolved' | 'pending'; // NEW
+  intended_superior_level?: number; // NEW
   organizational_unit_id?: string;
   district?: string;
   village?: string;
@@ -27,6 +29,8 @@ export interface ValidatedInvitation {
   registration_type: string;
   hierarchy_level: number;
   superior_id: string | null;
+  superior_resolution_status: 'resolved' | 'pending'; // NEW
+  intended_superior_level: number | null; // NEW
   organizational_unit_id: string | null;
   district: string | null;
   village: string | null;
@@ -76,6 +80,8 @@ export class InvitationService {
         registration_type: data.registration_type,
         hierarchy_level: data.hierarchy_level,
         superior_id: data.superior_id ?? null,
+        superior_resolution_status: data.superior_resolution_status ?? 'resolved', // NEW
+        intended_superior_level: data.intended_superior_level ?? null, // NEW
         organizational_unit_id: data.organizational_unit_id ?? null,
         district: data.district ?? null,
         village: data.village ?? null,
@@ -93,9 +99,10 @@ export class InvitationService {
       .single();
 
     if (error || !invitation) {
-      throw Object.assign(new Error('Failed to create invitation: ' + (error?.message ?? 'unknown')), {
-        statusCode: 500,
-      });
+      throw Object.assign(
+        new Error('Failed to create invitation: ' + (error?.message ?? 'unknown')),
+        { statusCode: 500 }
+      );
     }
 
     return {
@@ -117,41 +124,48 @@ export class InvitationService {
       .single();
 
     if (error || !invitation) {
-      throw Object.assign(new Error('Invalid invitation token. Please check the code and try again.'), {
-        statusCode: 404,
-      });
+      throw Object.assign(
+        new Error('Invalid invitation token. Please check the code and try again.'),
+        { statusCode: 404 }
+      );
     }
 
     if (invitation.status === 'accepted') {
-      throw Object.assign(new Error('This invitation has already been used. Please request a new one.'), {
-        statusCode: 409,
-      });
+      throw Object.assign(
+        new Error('This invitation has already been used. Please request a new one.'),
+        { statusCode: 409 }
+      );
     }
 
     if (invitation.status === 'revoked') {
-      throw Object.assign(new Error('This invitation has been revoked. Please contact your superior.'), {
-        statusCode: 403,
-      });
+      throw Object.assign(
+        new Error('This invitation has been revoked. Please contact your superior.'),
+        { statusCode: 403 }
+      );
     }
 
     if (invitation.status === 'expired' || new Date(invitation.token_expires_at) < new Date()) {
-      // Mark as expired in DB
-      await supabase
-        .from('user_invitations')
-        .update({ status: 'expired' })
-        .eq('id', invitation.id);
+      await supabase.from('user_invitations').update({ status: 'expired' }).eq('id', invitation.id);
 
       throw Object.assign(
         new Error(
-          `This invitation expired on ${new Date(invitation.token_expires_at).toLocaleString('en-IN', {
-            timeZone: 'Asia/Kolkata',
-          })}. Please request a new invitation.`
+          `This invitation expired on ${new Date(invitation.token_expires_at).toLocaleString(
+            'en-IN',
+            {
+              timeZone: 'Asia/Kolkata',
+            }
+          )}. Please request a new invitation.`
         ),
         { statusCode: 410 }
       );
     }
 
-    return invitation as ValidatedInvitation;
+    // Normalise the two new fields so callers never get undefined
+    return {
+      ...invitation,
+      superior_resolution_status: invitation.superior_resolution_status ?? 'resolved',
+      intended_superior_level: invitation.intended_superior_level ?? null,
+    } as ValidatedInvitation;
   }
 
   /**
@@ -176,7 +190,11 @@ export class InvitationService {
   static async getPendingByInviter(userId: string) {
     const { data, error } = await supabase
       .from('user_invitations')
-      .select('id, target_email, target_phone, registration_type, hierarchy_level, token_expires_at, status, created_at')
+      .select(
+        'id, target_email, target_phone, registration_type, hierarchy_level, ' +
+          'superior_resolution_status, intended_superior_level, ' + // NEW — included in list view
+          'token_expires_at, status, created_at'
+      )
       .eq('invited_by', userId)
       .in('status', ['pending'])
       .order('created_at', { ascending: false });
@@ -200,13 +218,16 @@ export class InvitationService {
     }
 
     if (invitation.invited_by !== revokedBy) {
-      throw Object.assign(new Error('You can only revoke invitations you created.'), { statusCode: 403 });
+      throw Object.assign(new Error('You can only revoke invitations you created.'), {
+        statusCode: 403,
+      });
     }
 
     if (invitation.status !== 'pending') {
-      throw Object.assign(new Error(`Cannot revoke an invitation with status: ${invitation.status}`), {
-        statusCode: 400,
-      });
+      throw Object.assign(
+        new Error(`Cannot revoke an invitation with status: ${invitation.status}`),
+        { statusCode: 400 }
+      );
     }
 
     const { error } = await supabase

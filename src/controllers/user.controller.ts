@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { ApiResponse } from '../utils/apiResponse.util';
-import { supabase } from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 
 interface AuthRequest extends Request {
   user?: {
@@ -67,9 +67,9 @@ export class UserController {
 
       // ✅ Only get signed URLs for paths that exist
       const [photoSignedUrl, aadhaarSignedUrl, panSignedUrl] = await Promise.all([
-        photoPath ? UserController.getSignedUrl(photoPath, 3600) : Promise.resolve(null),
-        aadhaarPath ? UserController.getSignedUrl(aadhaarPath, 3600) : Promise.resolve(null),
-        panPath ? UserController.getSignedUrl(panPath, 3600) : Promise.resolve(null),
+        photoPath ? UserController.getSignedUrl(photoPath) : Promise.resolve(null),
+        aadhaarPath ? UserController.getSignedUrl(aadhaarPath) : Promise.resolve(null),
+        panPath ? UserController.getSignedUrl(panPath) : Promise.resolve(null),
       ]);
 
       console.log('✅ Signed URLs generated successfully');
@@ -83,6 +83,7 @@ export class UserController {
         name: user.full_name,
         registration_type: user.registration_type,
         work: user.registration_type,
+        hierarchy_level: user.hierarchy_level,
         address: user.address || null,
         district: user.district || null,
         village: user.village || null,
@@ -367,7 +368,7 @@ export class UserController {
 
         try {
           const leaderPhotoPath = UserController.extractStoragePath(leaderData.photo_url);
-          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath, 3600);
+          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath);
           profileData.leader_photo_url = leaderPhotoUrl;
           profileData.leaderPhotoUrl = leaderPhotoUrl;
         } catch (photoError: any) {
@@ -497,7 +498,7 @@ export class UserController {
       }
 
       const photoPath = UserController.extractStoragePath(updatedUser.photo_url);
-      const photoSignedUrl = await UserController.getSignedUrl(photoPath, 3600);
+      const photoSignedUrl = await UserController.getSignedUrl(photoPath);
 
       const profileData = {
         user_id: updatedUser.id,
@@ -590,6 +591,129 @@ export class UserController {
   // ========================================
 
   /**
+   * Get user's organization directory
+   * GET /api/v1/user/directory
+   */
+  static async getDirectory(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+
+      if (!authReq.user) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      // 1. Get current user's org unit and info
+      const { data: user, error: userError } = await supabase
+        .from('users')
+        .select('id, organizational_unit_id, hierarchy_level, vibhag_id')
+        .eq('id', authReq.user.userId)
+        .single();
+
+      if (userError || !user) {
+        ApiResponse.error(res, 'User not found', 404);
+        return;
+      }
+
+      // If user has an org unit, fetch its hierarchy
+      if (user.organizational_unit_id) {
+        // Fetch descendant org units
+        const { data: units, error: unitsError } = await supabase
+          .rpc('get_descendant_org_units', { parent_unit_id: user.organizational_unit_id });
+
+        // Fetch users in those units
+        const { data: users, error: usersError } = await supabase
+          .rpc('get_users_in_org_hierarchy', { parent_unit_id: user.organizational_unit_id });
+
+        if (unitsError) console.error('Error fetching org units:', unitsError);
+        if (usersError) console.error('Error fetching org users:', usersError);
+
+        // Also get the current unit itself
+        const { data: currentUnit } = await supabase
+          .from('organizational_units')
+          .select('id, unit_code, unit_name, unit_type, hierarchy_level, hierarchy_path')
+          .eq('id', user.organizational_unit_id)
+          .single();
+
+        const allUnits = currentUnit ? [currentUnit, ...(units || [])] : (units || []);
+
+        // Also get user's own profile in this directory if not included
+        const allUsers = users || [];
+        const isUserIncluded = allUsers.some((u: any) => u.id === user.id);
+        
+        if (!isUserIncluded) {
+          const { data: me } = await supabase
+            .from('users')
+            .select('id, full_name, registration_type, hierarchy_level, organizational_unit_id')
+            .eq('id', user.id)
+            .single();
+            
+          if (me) {
+            allUsers.unshift({
+               ...me, 
+               unit_name: currentUnit?.unit_name 
+            });
+          }
+        }
+
+        ApiResponse.success(res, {
+          units: allUnits,
+          users: allUsers
+        }, 'Directory fetched successfully');
+        return;
+      } 
+      
+      // Fallback for users without an organizational_unit_id (like basic sabhasadh or leaders tracking specific vibhags)
+      if (user.vibhag_id) {
+        const { data: vibhagUsers, error: vibhagError } = await supabase
+          .from('users')
+          .select('id, full_name, registration_type, hierarchy_level, vibhag_id')
+          .eq('vibhag_id', user.vibhag_id)
+          .is('deleted_at', null)
+          .order('hierarchy_level', { ascending: false });
+          
+        if (vibhagError) {
+          throw vibhagError;
+        }
+        
+        const { data: currentVibhag } = await supabase
+          .from('vibhags')
+          .select('id, vibhag_name')
+          .eq('id', user.vibhag_id)
+          .single();
+
+        const unitList = currentVibhag ? [{
+          id: currentVibhag.id,
+          unit_name: currentVibhag.vibhag_name,
+          unit_type: 'vibhag',
+          hierarchy_level: 0
+        }] : [];
+        
+        const userList = (vibhagUsers || []).map(u => ({
+          ...u,
+          organizational_unit_id: u.vibhag_id,
+          unit_name: currentVibhag?.vibhag_name
+        }));
+
+        ApiResponse.success(res, {
+          units: unitList,
+          users: userList
+        }, 'Directory fetched successfully from Vibhag');
+        return;
+      }
+      
+      // If neither, return empty
+      ApiResponse.success(res, { units: [], users: [] }, 'No directory available');
+      
+    } catch (error: any) {
+      console.error('Directory fetch error:', error);
+      ApiResponse.error(res, `Failed to fetch directory: ${error.message}`, 500);
+    }
+  }
+
+  // ========================================
+
+  /**
    * Get user's group information
    * GET /api/v1/user/my-group
    */
@@ -659,7 +783,7 @@ export class UserController {
 
         if (leader) {
           const leaderPhotoPath = UserController.extractStoragePath(leader.photo_url);
-          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath, 3600);
+          const leaderPhotoUrl = await UserController.getSignedUrl(leaderPhotoPath);
 
           leaderData = {
             id: leader.id,
@@ -752,7 +876,7 @@ export class UserController {
       const transformedMembers = await Promise.all(
         (members || []).map(async (member) => {
           const photoPath = UserController.extractStoragePath(member.photo_url);
-          const photoUrl = await UserController.getSignedUrl(photoPath, 3600);
+          const photoUrl = await UserController.getSignedUrl(photoPath);
 
           return {
             id: member.id,
@@ -1541,6 +1665,133 @@ export class UserController {
     } catch (error: any) {
       console.error('Get Sabhasadh stats error:', error);
       ApiResponse.error(res, `Failed to fetch stats: ${error.message}`, 500);
+    }
+  }
+
+  // ========================================
+  // CHAIRMAN VERIFICATION ROUTES 👑
+  // ========================================
+
+  /**
+   * Get all pending leaders (Chairman only)
+   * GET /api/v1/user/verification/pending-leaders
+   */
+  static async getPendingLeaders(req: Request, res: Response): Promise<void> {
+    try {
+      console.log('👑 [Chairman] Fetching pending leaders...');
+      
+      const { data: leaders, error, count } = await supabaseAdmin  // ← CHANGE THIS
+        .from('users')
+        .select(`
+          id,
+          full_name,
+          phone,
+          registration_type,
+          hierarchy_level,
+          district,
+          village,
+          photo_url,
+          aadhaar_url,
+          pan_url,
+          created_at,
+          verification_status,
+          is_active,
+          vibhag_id
+        `, { count: 'exact' })
+        .eq('registration_type', 'leader')
+        .eq('verification_status', 'pending')
+        .is('deleted_at', null)
+        .order('created_at', { ascending: true });
+
+      if (error) {
+        console.error('❌ Supabase error in getPendingLeaders:', error);
+        throw error;
+      }
+
+      console.log(`📊 Found ${leaders?.length || 0} pending leaders (Total count: ${count})`);
+      if (leaders && leaders.length > 0) {
+        console.log('📝 Sample leader:', leaders[0].full_name, 'Status:', leaders[0].verification_status);
+      }
+
+      const transformedLeaders = await Promise.all(
+        (leaders || []).map((leader) => UserController.transformUserWithSignedUrls(leader))
+      );
+
+      ApiResponse.success(res, transformedLeaders, 'Pending leaders fetched successfully');
+    } catch (error: any) {
+      console.error('❌ Get pending leaders error:', error);
+      ApiResponse.error(res, `Failed to fetch pending leaders: ${error.message}`, 500);
+    }
+  }
+
+  /**
+   * Approve or reject a leader candidate (Chairman only)
+   * POST /api/v1/user/verification/verify-leader
+   */
+  static async verifyLeader(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+      const chairmanId = authReq.user?.userId;
+
+      const { leader_id, leaderId, status, reason } = req.body;
+      const targetLeaderId = leader_id || leaderId;
+      const newStatus = status?.toLowerCase(); // 'approved' or 'rejected'
+
+      if (!targetLeaderId || !['approved', 'rejected'].includes(newStatus)) {
+        ApiResponse.error(res, 'Leader ID and valid status (approved/rejected) are required', 400);
+        return;
+      }
+
+      // 1. Get Chairman's name for notes
+      const { data: chairman } = await supabase
+        .from('users')
+        .select('full_name')
+        .eq('id', chairmanId)
+        .single();
+
+      // 2. Update User record
+      const isApproved = newStatus === 'approved';
+      const { data: updatedUser, error: userError } = await supabase
+        .from('users')
+        .update({
+          is_verified: isApproved,
+          verification_status: newStatus,
+          verified_by: chairmanId,
+          verified_at: new Date().toISOString(),
+          verification_notes: `${isApproved ? 'Approved' : 'Rejected'} by Chairman: ${chairman?.full_name || 'Chairman'}${reason ? '\nReason: ' + reason : ''}`,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', targetLeaderId)
+        .select()
+        .single();
+
+      if (userError) throw userError;
+
+      // 3. If approved, also approve their associated Vibhag
+      if (isApproved) {
+        await supabase
+          .from('vibhags')
+          .update({
+            verification_status: 'approved',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('leader_id', targetLeaderId);
+      } else {
+        // If rejected, mark vibhag as rejected too
+        await supabase
+          .from('vibhags')
+          .update({
+            verification_status: 'rejected',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('leader_id', targetLeaderId);
+      }
+
+      const transformedUser = await UserController.transformUserWithSignedUrls(updatedUser);
+      ApiResponse.success(res, transformedUser, `Leader ${newStatus} successfully`);
+    } catch (error: any) {
+      console.error('Verify leader error:', error);
+      ApiResponse.error(res, `Failed to verify leader: ${error.message}`, 500);
     }
   }
 }

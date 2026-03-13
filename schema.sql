@@ -315,6 +315,45 @@ END;$$;
 ALTER FUNCTION "public"."check_meeting_has_minutes"("p_meeting_id" "uuid") OWNER TO "postgres";
 
 
+CREATE OR REPLACE FUNCTION "public"."claim_stub_org_unit"("p_stub_id" "uuid", "p_real_name" character varying, "p_head_user_id" "uuid") RETURNS "void"
+    LANGUAGE "plpgsql"
+    AS $$
+DECLARE
+  v_old_name VARCHAR;
+BEGIN
+  -- Save old stub name for audit
+  SELECT unit_name INTO v_old_name
+  FROM public.organizational_units
+  WHERE id = p_stub_id AND is_stub = TRUE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Org unit % is not a stub or does not exist', p_stub_id;
+  END IF;
+
+  -- Rename stub to real name and mark as active
+  UPDATE public.organizational_units
+  SET
+    unit_name        = p_real_name,
+    is_stub          = FALSE,
+    original_stub_name = v_old_name,
+    stub_resolved_at = NOW(),
+    head_user_id     = p_head_user_id,
+    link_status      = 'active',
+    verification_status = 'pending',
+    updated_at       = NOW()
+  WHERE id = p_stub_id;
+
+END;
+$$;
+
+
+ALTER FUNCTION "public"."claim_stub_org_unit"("p_stub_id" "uuid", "p_real_name" character varying, "p_head_user_id" "uuid") OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."claim_stub_org_unit"("p_stub_id" "uuid", "p_real_name" character varying, "p_head_user_id" "uuid") IS 'Called when a real head registers and takes over a stub placeholder unit. Renames it, marks it active, and assigns the head user.';
+
+
+
 CREATE OR REPLACE FUNCTION "public"."clean_expired_refresh_tokens"() RETURNS "void"
     LANGUAGE "plpgsql"
     AS $$
@@ -413,6 +452,83 @@ $$;
 
 
 ALTER FUNCTION "public"."create_meeting"("meeting_data" "jsonb") OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."create_stub_chain_if_needed"("p_target_level" integer, "p_known_names" "jsonb", "p_created_by" "uuid") RETURNS "uuid"
+    LANGUAGE "plpgsql"
+    AS $$
+DECLARE
+  v_level_types TEXT[] := ARRAY['vibhag','mini_cluster','cluster','zone','division','state','kendra'];
+  -- index 0=vibhag,1=mini_cluster,2=cluster,3=zone,4=division,5=state
+  v_type TEXT;
+  v_name TEXT;
+  v_parent_id UUID := NULL;
+  v_current_id UUID := NULL;
+  v_stub_counter INT;
+  v_unit_code TEXT;
+  i INT;
+BEGIN
+  -- Build from TOP (state=5) DOWN to target level
+  -- First pass: find or create from level 5 down to p_target_level
+  FOR i IN REVERSE 5..p_target_level LOOP
+    v_type := v_level_types[i + 1];  -- +1 because array is 1-indexed
+    v_name := p_known_names ->> v_type;
+
+    IF v_name IS NOT NULL THEN
+      -- Real name provided — try to find existing active unit
+      SELECT id INTO v_current_id
+      FROM public.organizational_units
+      WHERE unit_type = v_type
+        AND unit_name ILIKE v_name
+        AND is_stub = FALSE
+        AND deleted_at IS NULL
+        AND (v_parent_id IS NULL OR parent_id = v_parent_id)
+      LIMIT 1;
+
+      IF v_current_id IS NULL THEN
+        -- Real name given but unit doesn't exist — create it as active
+        v_unit_code := upper(v_type) || '-' || substring(md5(random()::text) from 1 for 6);
+        INSERT INTO public.organizational_units (
+          unit_code, unit_name, unit_type, parent_id,
+          is_stub, stub_created_by, link_status, is_active, created_at, updated_at
+        ) VALUES (
+          v_unit_code, v_name, v_type, v_parent_id,
+          FALSE, p_created_by, 'active', TRUE, NOW(), NOW()
+        ) RETURNING id INTO v_current_id;
+      END IF;
+
+    ELSE
+      -- Name unknown — create a stub
+      SELECT COUNT(*) + 1 INTO v_stub_counter
+      FROM public.organizational_units
+      WHERE is_stub = TRUE AND unit_type = v_type;
+
+      v_name := 'TBD-' || upper(v_type) || '-' || v_stub_counter;
+      v_unit_code := 'STUB-' || upper(v_type) || '-' || substring(md5(random()::text) from 1 for 6);
+
+      INSERT INTO public.organizational_units (
+        unit_code, unit_name, unit_type, parent_id,
+        is_stub, stub_created_by, link_status, is_active, created_at, updated_at
+      ) VALUES (
+        v_unit_code, v_name, v_type, v_parent_id,
+        TRUE, p_created_by, 'stub', TRUE, NOW(), NOW()
+      ) RETURNING id INTO v_current_id;
+    END IF;
+
+    v_parent_id := v_current_id;
+  END LOOP;
+
+  -- v_current_id is now the org unit ID for p_target_level
+  RETURN v_current_id;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."create_stub_chain_if_needed"("p_target_level" integer, "p_known_names" "jsonb", "p_created_by" "uuid") OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."create_stub_chain_if_needed"("p_target_level" integer, "p_known_names" "jsonb", "p_created_by" "uuid") IS 'Creates a complete parent chain of org units from state down to target level. Unknown levels become stubs (TBD-ZONE-1 etc). Returns the org unit ID for the target level to link the invited user to.';
+
 
 
 CREATE OR REPLACE FUNCTION "public"."debug_user_meeting_access"() RETURNS "jsonb"
@@ -557,7 +673,6 @@ DECLARE
   v_user_id uuid;
   v_qr_token varchar(64);
   v_qr_id uuid;
-  v_expires_at timestamptz;
 BEGIN
   -- Get user ID
   SELECT id INTO v_user_id
@@ -586,14 +701,11 @@ BEGIN
   -- Generate random 16-character token
   v_qr_token := upper(substring(md5(random()::text || clock_timestamp()::text) from 1 for 16));
   
-  -- Set expiry to 5 minutes from now
-  v_expires_at := now() + INTERVAL '5 minutes';
-  
-  -- Insert new QR code
+  -- Insert new QR code (without expires_at)
   INSERT INTO meeting_qr_codes (
-    meeting_id, qr_token, generated_by, expires_at, is_active
+    meeting_id, qr_token, generated_by, is_active
   ) VALUES (
-    p_meeting_id, v_qr_token, v_user_id, v_expires_at, true
+    p_meeting_id, v_qr_token, v_user_id, true
   ) RETURNING id INTO v_qr_id;
   
   -- Return QR data
@@ -601,7 +713,6 @@ BEGIN
     'qr_id', v_qr_id,
     'qr_token', v_qr_token,
     'meeting_id', p_meeting_id,
-    'expires_at', v_expires_at,
     'qr_data', 'shivshakti://attendance?m=' || p_meeting_id || '&t=' || v_qr_token
   );
 END;
@@ -1102,6 +1213,7 @@ DECLARE
   v_check_in_time timestamptz;
   v_status varchar;
   v_grace_period_minutes integer := 15;
+  v_meeting_start_timestamp timestamptz;
 BEGIN
   -- Get user info
   SELECT id, vibhag_id INTO v_user_id, v_user_vibhag_id
@@ -1121,6 +1233,23 @@ BEGIN
     INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
     VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'failed', 'Meeting not found', p_device_info);
     RAISE EXCEPTION 'Meeting not found';
+  END IF;
+  
+  -- Check if meeting status allows check-ins
+  IF v_meeting_record.status IN ('completed', 'cancelled') THEN
+    INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
+    VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'failed', 'Meeting is completed or cancelled', p_device_info);
+    RAISE EXCEPTION 'Meeting is already completed or cancelled';
+  END IF;
+
+  -- Combine date and time to get full timestamp
+  v_meeting_start_timestamp := (v_meeting_record.scheduled_date::text || ' ' || v_meeting_record.start_time::text)::timestamp AT TIME ZONE 'Asia/Kolkata';
+
+  -- Check if current time is at least 15 minutes before meeting start time
+  IF now() < v_meeting_start_timestamp - INTERVAL '15 minutes' THEN
+    INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
+    VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'failed', 'Too early to scan', p_device_info);
+    RAISE EXCEPTION 'You can only scan the QR code 15 minutes before the meeting starts.';
   END IF;
   
   -- Check if user belongs to meeting vibhag
@@ -1143,13 +1272,6 @@ BEGIN
     RAISE EXCEPTION 'Invalid or inactive QR code';
   END IF;
   
-  -- Check if QR code expired
-  IF v_qr_record.expires_at < now() THEN
-    INSERT INTO attendance_logs (meeting_id, user_id, qr_token, action, result, error_message, device_info)
-    VALUES (p_meeting_id, v_user_id, p_qr_token, 'scan_attempt', 'expired_qr', 'QR code has expired', p_device_info);
-    RAISE EXCEPTION 'QR code has expired. Ask leader to generate a new one.';
-  END IF;
-  
   -- Check if already marked attendance
   IF EXISTS (
     SELECT 1 FROM meeting_attendance
@@ -1164,7 +1286,7 @@ BEGIN
   v_check_in_time := now();
   
   -- Calculate if late
-  IF v_check_in_time > (v_meeting_record.scheduled_date::timestamp + v_meeting_record.start_time + (v_grace_period_minutes || ' minutes')::interval) THEN
+  IF v_check_in_time > (v_meeting_start_timestamp + (v_grace_period_minutes || ' minutes')::interval) THEN
     v_status := 'late';
   ELSE
     v_status := 'present';
@@ -1212,6 +1334,52 @@ $$;
 
 
 ALTER FUNCTION "public"."mark_meeting_completed"() OWNER TO "postgres";
+
+
+CREATE OR REPLACE FUNCTION "public"."resolve_pending_superiors"("p_new_user_id" "uuid", "p_hierarchy_level" integer, "p_organizational_unit_id" "uuid") RETURNS integer
+    LANGUAGE "plpgsql"
+    AS $$
+DECLARE
+  v_resolved_count INT := 0;
+  v_org_path TEXT;
+BEGIN
+  -- Get the hierarchy path of this new user's org unit
+  SELECT hierarchy_path INTO v_org_path
+  FROM public.organizational_units
+  WHERE id = p_organizational_unit_id;
+
+  IF v_org_path IS NULL THEN
+    RETURN 0;
+  END IF;
+
+  -- Find all users whose:
+  -- 1. superior is pending resolution
+  -- 2. intended_superior_level matches this new user's level
+  -- 3. their org unit is within the same hierarchy path (same branch)
+  UPDATE public.users u
+  SET
+    superior_id = p_new_user_id,
+    superior_resolution_status = 'resolved',
+    updated_at = NOW()
+  FROM public.organizational_units ou
+  WHERE u.organizational_unit_id = ou.id
+    AND ou.hierarchy_path LIKE v_org_path || '%'
+    AND u.superior_resolution_status = 'pending'
+    AND u.intended_superior_level = p_hierarchy_level
+    AND u.id != p_new_user_id;
+
+  GET DIAGNOSTICS v_resolved_count = ROW_COUNT;
+
+  RETURN v_resolved_count;
+END;
+$$;
+
+
+ALTER FUNCTION "public"."resolve_pending_superiors"("p_new_user_id" "uuid", "p_hierarchy_level" integer, "p_organizational_unit_id" "uuid") OWNER TO "postgres";
+
+
+COMMENT ON FUNCTION "public"."resolve_pending_superiors"("p_new_user_id" "uuid", "p_hierarchy_level" integer, "p_organizational_unit_id" "uuid") IS 'Call this after a user activates their account. Finds all lower-level users in the same org branch whose superior was pending and links them to the new user.';
+
 
 
 CREATE OR REPLACE FUNCTION "public"."set_hierarchy_level"() RETURNS "trigger"
@@ -1341,70 +1509,130 @@ CREATE OR REPLACE FUNCTION "public"."sync_vibhag_to_org_unit"() RETURNS "trigger
     LANGUAGE "plpgsql"
     AS $$
 DECLARE
-    org_unit_id uuid;
-    parent_mini_cluster_id uuid;
-    mapped_status varchar(50);
+  org_unit_id         uuid;
+  parent_mini_cluster_id uuid;
+  mapped_status       varchar(50);
 BEGIN
-    -- Map verification_status values
-    mapped_status := CASE 
-        WHEN NEW.verification_status = 'verified' THEN 'approved'
-        ELSE NEW.verification_status
-    END;
+  -- Map verification_status values (verified → approved for org unit)
+  mapped_status := CASE
+    WHEN NEW.verification_status = 'verified' THEN 'approved'
+    ELSE NEW.verification_status
+  END;
 
-    IF TG_OP = 'INSERT' THEN
-        -- Find parent mini_cluster if exists
-        SELECT id INTO parent_mini_cluster_id
-        FROM public.organizational_units
-        WHERE unit_type = 'mini_cluster'
-          AND district = NEW.district
-          AND is_active = true
-        ORDER BY created_at DESC
-        LIMIT 1;
-        
-        -- Create corresponding org unit
-        INSERT INTO public.organizational_units (
-            unit_code, unit_name, unit_type, parent_id,
-            district, village, head_user_id, total_members,
-            is_active, verification_status, created_at, updated_at
-        ) VALUES (
-            'VBG-' || NEW.id::text,
-            NEW.vibhag_name,
-            'vibhag',
-            parent_mini_cluster_id,
-            NEW.district,
-            NULL,
-            NEW.leader_id,
-            NEW.total_members,
-            NEW.is_active,
-            mapped_status,
-            NEW.created_at,
-            NEW.updated_at
-        )
-        ON CONFLICT (unit_code) DO NOTHING;
-        
-    ELSIF TG_OP = 'UPDATE' THEN
-        -- Update corresponding org unit
-        UPDATE public.organizational_units
-        SET 
-            unit_name = NEW.vibhag_name,
-            district = NEW.district,
-            head_user_id = NEW.leader_id,
-            total_members = NEW.total_members,
-            is_active = NEW.is_active,
-            verification_status = mapped_status,
-            updated_at = NEW.updated_at
-        WHERE unit_code = 'VBG-' || NEW.id::text 
-          AND unit_type = 'vibhag';
-        
-    ELSIF TG_OP = 'DELETE' THEN
-        -- Soft delete in org unit
-        UPDATE public.organizational_units
-        SET deleted_at = NOW()
-        WHERE unit_code = 'VBG-' || OLD.id::text 
-          AND unit_type = 'vibhag';
+  IF TG_OP = 'INSERT' THEN
+
+    -- ─────────────────────────────────────────────────────────────
+    -- PRIORITY 1: Use leader's superior_id to find mini_cluster OU
+    -- This is set when leader picks their Mini Cluster Head at
+    -- registration — exact, zero ambiguity.
+    -- ─────────────────────────────────────────────────────────────
+    IF NEW.leader_id IS NOT NULL THEN
+      SELECT u.organizational_unit_id
+        INTO parent_mini_cluster_id
+        FROM public.users u
+       WHERE u.id = NEW.leader_id
+         AND u.organizational_unit_id IS NOT NULL
+         AND u.hierarchy_level = 1   -- confirm it's a mini_cluster level user
+       LIMIT 1;
     END IF;
-    
-    RETURN COALESCE(NEW, OLD);
+
+    -- ─────────────────────────────────────────────────────────────
+    -- PRIORITY 2: Leader's superior is a Mini Cluster Head
+    -- If leader has a superior_id and that superior is L1,
+    -- use their org unit instead.
+    -- ─────────────────────────────────────────────────────────────
+    IF parent_mini_cluster_id IS NULL AND NEW.leader_id IS NOT NULL THEN
+      SELECT sup.organizational_unit_id
+        INTO parent_mini_cluster_id
+        FROM public.users leader_user
+        JOIN public.users sup ON sup.id = leader_user.superior_id
+       WHERE leader_user.id = NEW.leader_id
+         AND sup.hierarchy_level = 1
+         AND sup.organizational_unit_id IS NOT NULL
+       LIMIT 1;
+    END IF;
+
+    -- ─────────────────────────────────────────────────────────────
+    -- PRIORITY 3 (fallback): Match by district — old behaviour
+    -- Only used when leader registered WITHOUT selecting a
+    -- Mini Cluster Head (i.e. none existed at that time).
+    -- Picks the most recently created mini_cluster in same district.
+    -- ─────────────────────────────────────────────────────────────
+    IF parent_mini_cluster_id IS NULL THEN
+      SELECT id
+        INTO parent_mini_cluster_id
+        FROM public.organizational_units
+       WHERE unit_type  = 'mini_cluster'
+         AND district   = NEW.district
+         AND is_active  = true
+         AND deleted_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 1;
+    END IF;
+
+    -- ─────────────────────────────────────────────────────────────
+    -- Create corresponding vibhag org unit
+    -- parent_mini_cluster_id may still be NULL if no mini_cluster
+    -- exists at all — that's fine, it will be linked later via
+    -- resolve_pending_superiors() or manual admin action.
+    -- ─────────────────────────────────────────────────────────────
+    INSERT INTO public.organizational_units (
+      unit_code,
+      unit_name,
+      unit_type,
+      parent_id,
+      district,
+      village,
+      head_user_id,
+      total_members,
+      is_active,
+      verification_status,
+      link_status,
+      created_at,
+      updated_at
+    ) VALUES (
+      'VBG-' || NEW.id::text,
+      NEW.vibhag_name,
+      'vibhag',
+      parent_mini_cluster_id,                              -- exact match or NULL
+      NEW.district,
+      NULL,
+      NEW.leader_id,
+      NEW.total_members,
+      NEW.is_active,
+      mapped_status,
+      CASE WHEN parent_mini_cluster_id IS NULL             -- mark link_status honestly
+             THEN 'pending_parent'
+             ELSE 'active'
+      END,
+      NEW.created_at,
+      NEW.updated_at
+    )
+    ON CONFLICT (unit_code) DO NOTHING;
+
+  ELSIF TG_OP = 'UPDATE' THEN
+    -- Update the corresponding vibhag org unit
+    UPDATE public.organizational_units
+       SET unit_name          = NEW.vibhag_name,
+           district           = NEW.district,
+           head_user_id       = NEW.leader_id,
+           total_members      = NEW.total_members,
+           is_active          = NEW.is_active,
+           verification_status = mapped_status,
+           updated_at         = NEW.updated_at
+     WHERE unit_code = 'VBG-' || NEW.id::text
+       AND unit_type = 'vibhag';
+
+  ELSIF TG_OP = 'DELETE' THEN
+    -- Soft delete the corresponding vibhag org unit
+    UPDATE public.organizational_units
+       SET deleted_at = NOW()
+     WHERE unit_code = 'VBG-' || OLD.id::text
+       AND unit_type = 'vibhag';
+
+  END IF;
+
+  RETURN COALESCE(NEW, OLD);
 END;
 $$;
 
@@ -1856,6 +2084,8 @@ CREATE TABLE IF NOT EXISTS "public"."users" (
     "cluster_id" "uuid",
     "mini_cluster_id" "uuid",
     "account_status" character varying DEFAULT 'ACTIVE'::character varying,
+    "superior_resolution_status" character varying(20) DEFAULT 'resolved'::character varying NOT NULL,
+    "intended_superior_level" integer,
     CONSTRAINT "check_agreement_logic" CHECK ((("agreement_accepted" = false) OR (("agreement_accepted" = true) AND ("agreement_accepted_at" IS NOT NULL)))),
     CONSTRAINT "check_email_format" CHECK ((("email" IS NULL) OR ("email" ~ '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}$'::"text"))),
     CONSTRAINT "check_full_name_length" CHECK ((("char_length"("full_name") >= 2) AND ("char_length"("full_name") <= 255))),
@@ -1863,7 +2093,9 @@ CREATE TABLE IF NOT EXISTS "public"."users" (
     CONSTRAINT "check_leader_id_for_members" CHECK (((("registration_type" = ANY (ARRAY['sabhasadh'::"public"."registration_type_enum", 'secretary'::"public"."registration_type_enum", 'treasurer'::"public"."registration_type_enum"])) AND ("leader_id" IS NOT NULL)) OR ("registration_type" <> ALL (ARRAY['sabhasadh'::"public"."registration_type_enum", 'secretary'::"public"."registration_type_enum", 'treasurer'::"public"."registration_type_enum"])))),
     CONSTRAINT "check_phone_format" CHECK (("phone" ~ '^\+[1-9]\d{1,14}$'::"text")),
     CONSTRAINT "check_refresh_token_logic" CHECK (((("refresh_token" IS NULL) AND ("refresh_token_expires_at" IS NULL)) OR (("refresh_token" IS NOT NULL) AND ("refresh_token_expires_at" IS NOT NULL)))),
-    CONSTRAINT "check_verification_logic" CHECK ((("is_verified" = false) OR (("is_verified" = true) AND ("verified_by" IS NOT NULL) AND ("verified_at" IS NOT NULL))))
+    CONSTRAINT "check_verification_logic" CHECK ((("is_verified" = false) OR (("is_verified" = true) AND ("verified_by" IS NOT NULL) AND ("verified_at" IS NOT NULL)))),
+    CONSTRAINT "users_intended_superior_level_check" CHECK ((("intended_superior_level" >= 0) AND ("intended_superior_level" <= 7))),
+    CONSTRAINT "users_superior_resolution_status_check" CHECK ((("superior_resolution_status")::"text" = ANY ((ARRAY['resolved'::character varying, 'pending'::character varying])::"text"[])))
 );
 
 
@@ -1923,6 +2155,14 @@ COMMENT ON COLUMN "public"."users"."cluster_id" IS 'For cluster-level positions 
 
 
 COMMENT ON COLUMN "public"."users"."mini_cluster_id" IS 'For mini-cluster-level positions - links to organizational_units where unit_type=mini_cluster';
+
+
+
+COMMENT ON COLUMN "public"."users"."superior_resolution_status" IS 'resolved = superior_id is correct. pending = superior_id is temp placeholder, awaiting real superior at intended_superior_level to register.';
+
+
+
+COMMENT ON COLUMN "public"."users"."intended_superior_level" IS 'The hierarchy_level the real direct superior should be at. Used by resolution job.';
 
 
 
@@ -2283,7 +2523,11 @@ CREATE TABLE IF NOT EXISTS "public"."organizational_units" (
     "verified_at" timestamp with time zone,
     "verification_notes" "text",
     "link_status" "text" DEFAULT 'active'::"text",
-    CONSTRAINT "organizational_units_link_status_check" CHECK (("link_status" = ANY (ARRAY['active'::"text", 'pending_parent'::"text"]))),
+    "is_stub" boolean DEFAULT false NOT NULL,
+    "stub_created_by" "uuid",
+    "stub_resolved_at" timestamp with time zone,
+    "original_stub_name" character varying(100),
+    CONSTRAINT "organizational_units_link_status_check" CHECK (("link_status" = ANY (ARRAY['active'::"text", 'pending_parent'::"text", 'stub'::"text"]))),
     CONSTRAINT "organizational_units_type_check" CHECK ((("unit_type")::"text" = ANY ((ARRAY['state'::character varying, 'division'::character varying, 'zone'::character varying, 'cluster'::character varying, 'mini_cluster'::character varying, 'vibhag'::character varying])::"text"[]))),
     CONSTRAINT "organizational_units_verification_status_check" CHECK ((("verification_status")::"text" = ANY (ARRAY[('pending'::character varying)::"text", ('approved'::character varying)::"text", ('verified'::character varying)::"text", ('rejected'::character varying)::"text"])))
 );
@@ -2293,6 +2537,14 @@ ALTER TABLE "public"."organizational_units" OWNER TO "postgres";
 
 
 COMMENT ON TABLE "public"."organizational_units" IS 'Unified hierarchical organizational structure supporting all levels from state to vibhag';
+
+
+
+COMMENT ON COLUMN "public"."organizational_units"."is_stub" IS 'TRUE = placeholder created because parent level was unknown at invite time. Gets renamed when real head registers.';
+
+
+
+COMMENT ON COLUMN "public"."organizational_units"."original_stub_name" IS 'Preserves the auto-generated TBD name for audit trail after the unit is renamed.';
 
 
 
@@ -2407,12 +2659,20 @@ CREATE TABLE IF NOT EXISTS "public"."user_invitations" (
     "metadata" "jsonb",
     "created_at" timestamp with time zone DEFAULT "now"(),
     "accepted_at" timestamp with time zone,
+    "stub_org_unit_ids" "jsonb" DEFAULT '[]'::"jsonb",
+    "superior_resolution_status" "text" DEFAULT 'resolved'::"text",
+    "intended_superior_level" integer,
     CONSTRAINT "check_invitation_contact" CHECK ((("target_email" IS NOT NULL) OR ("target_phone" IS NOT NULL))),
-    CONSTRAINT "user_invitations_status_check" CHECK (("status" = ANY (ARRAY['pending'::"text", 'accepted'::"text", 'expired'::"text", 'revoked'::"text"])))
+    CONSTRAINT "user_invitations_status_check" CHECK (("status" = ANY (ARRAY['pending'::"text", 'accepted'::"text", 'expired'::"text", 'revoked'::"text"]))),
+    CONSTRAINT "user_invitations_superior_resolution_status_check" CHECK (("superior_resolution_status" = ANY (ARRAY['resolved'::"text", 'pending'::"text"])))
 );
 
 
 ALTER TABLE "public"."user_invitations" OWNER TO "postgres";
+
+
+COMMENT ON COLUMN "public"."user_invitations"."stub_org_unit_ids" IS 'Array of org unit IDs that were created as stubs when this invitation was made. e.g. ["uuid-zone", "uuid-cluster"] These get resolved when real heads register.';
+
 
 
 CREATE OR REPLACE VIEW "public"."user_statistics" AS
@@ -2931,6 +3191,10 @@ CREATE INDEX "idx_org_units_hierarchy_path" ON "public"."organizational_units" U
 
 
 
+CREATE INDEX "idx_org_units_is_stub" ON "public"."organizational_units" USING "btree" ("is_stub") WHERE ("is_stub" = true);
+
+
+
 CREATE INDEX "idx_org_units_level" ON "public"."organizational_units" USING "btree" ("hierarchy_level");
 
 
@@ -3116,6 +3380,10 @@ CREATE INDEX "idx_users_state_id" ON "public"."users" USING "btree" ("state_id")
 
 
 CREATE INDEX "idx_users_superior_id" ON "public"."users" USING "btree" ("superior_id");
+
+
+
+CREATE INDEX "idx_users_superior_pending" ON "public"."users" USING "btree" ("superior_resolution_status", "intended_superior_level") WHERE (("superior_resolution_status")::"text" = 'pending'::"text");
 
 
 
@@ -3422,6 +3690,11 @@ ALTER TABLE ONLY "public"."organizational_units"
 
 
 ALTER TABLE ONLY "public"."organizational_units"
+    ADD CONSTRAINT "organizational_units_stub_created_by_fkey" FOREIGN KEY ("stub_created_by") REFERENCES "public"."users"("id") ON DELETE SET NULL;
+
+
+
+ALTER TABLE ONLY "public"."organizational_units"
     ADD CONSTRAINT "organizational_units_verified_by_fkey" FOREIGN KEY ("verified_by") REFERENCES "public"."users"("id");
 
 
@@ -3633,7 +3906,16 @@ CREATE POLICY "Users manage own tokens" ON "public"."user_fcm_tokens" USING (("u
 
 
 
-CREATE POLICY "Users see own notifications" ON "public"."meeting_notifications" FOR SELECT USING (("user_id" = "auth"."uid"()));
+CREATE POLICY "Users read same vibhag tokens" ON "public"."user_fcm_tokens" FOR SELECT USING (("user_id" IN ( SELECT "u2"."id"
+   FROM ("public"."users" "u1"
+     JOIN "public"."users" "u2" ON (("u2"."vibhag_id" = "u1"."vibhag_id")))
+  WHERE (("u1"."auth_uid" = ("auth"."uid"())::"text") AND ("u2"."vibhag_id" IS NOT NULL)))));
+
+
+
+CREATE POLICY "Users see own notifications" ON "public"."meeting_notifications" FOR SELECT USING (("user_id" IN ( SELECT "users"."id"
+   FROM "public"."users"
+  WHERE ("users"."auth_uid" = ("auth"."uid"())::"text"))));
 
 
 
@@ -3862,6 +4144,12 @@ GRANT ALL ON FUNCTION "public"."check_meeting_has_minutes"("p_meeting_id" "uuid"
 
 
 
+GRANT ALL ON FUNCTION "public"."claim_stub_org_unit"("p_stub_id" "uuid", "p_real_name" character varying, "p_head_user_id" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."claim_stub_org_unit"("p_stub_id" "uuid", "p_real_name" character varying, "p_head_user_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."claim_stub_org_unit"("p_stub_id" "uuid", "p_real_name" character varying, "p_head_user_id" "uuid") TO "service_role";
+
+
+
 GRANT ALL ON FUNCTION "public"."clean_expired_refresh_tokens"() TO "anon";
 GRANT ALL ON FUNCTION "public"."clean_expired_refresh_tokens"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."clean_expired_refresh_tokens"() TO "service_role";
@@ -3883,6 +4171,12 @@ GRANT ALL ON FUNCTION "public"."cleanup_expired_qr_codes"() TO "service_role";
 GRANT ALL ON FUNCTION "public"."create_meeting"("meeting_data" "jsonb") TO "anon";
 GRANT ALL ON FUNCTION "public"."create_meeting"("meeting_data" "jsonb") TO "authenticated";
 GRANT ALL ON FUNCTION "public"."create_meeting"("meeting_data" "jsonb") TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."create_stub_chain_if_needed"("p_target_level" integer, "p_known_names" "jsonb", "p_created_by" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."create_stub_chain_if_needed"("p_target_level" integer, "p_known_names" "jsonb", "p_created_by" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."create_stub_chain_if_needed"("p_target_level" integer, "p_known_names" "jsonb", "p_created_by" "uuid") TO "service_role";
 
 
 
@@ -4027,6 +4321,12 @@ GRANT ALL ON FUNCTION "public"."mark_attendance_qr"("p_meeting_id" "uuid", "p_qr
 GRANT ALL ON FUNCTION "public"."mark_meeting_completed"() TO "anon";
 GRANT ALL ON FUNCTION "public"."mark_meeting_completed"() TO "authenticated";
 GRANT ALL ON FUNCTION "public"."mark_meeting_completed"() TO "service_role";
+
+
+
+GRANT ALL ON FUNCTION "public"."resolve_pending_superiors"("p_new_user_id" "uuid", "p_hierarchy_level" integer, "p_organizational_unit_id" "uuid") TO "anon";
+GRANT ALL ON FUNCTION "public"."resolve_pending_superiors"("p_new_user_id" "uuid", "p_hierarchy_level" integer, "p_organizational_unit_id" "uuid") TO "authenticated";
+GRANT ALL ON FUNCTION "public"."resolve_pending_superiors"("p_new_user_id" "uuid", "p_hierarchy_level" integer, "p_organizational_unit_id" "uuid") TO "service_role";
 
 
 

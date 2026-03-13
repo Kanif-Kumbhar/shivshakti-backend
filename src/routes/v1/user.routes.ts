@@ -73,6 +73,9 @@ router.delete('/profile', UserController.deleteAccount);
 // GROUP/VIBHAG ROUTES (NEW) 🆕
 // ========================================
 
+// Get user's organization directory
+router.get('/directory', UserController.getDirectory);
+
 // Get user's group information
 router.get('/my-group', UserController.getMyGroup);
 
@@ -144,6 +147,28 @@ router.put(
     body('reason').optional().isString().trim(),
   ]),
   UserController.updateMemberStatus
+);
+
+// ========================================
+// CHAIRMAN VERIFICATION ROUTES 👑
+// ========================================
+
+router.get(
+  '/verification/pending-leaders',
+  AuthMiddleware.requireRole('founderChairman'),
+  UserController.getPendingLeaders
+);
+
+router.post(
+  '/verification/verify-leader',
+  AuthMiddleware.requireRole('founderChairman'),
+  ValidatorMiddleware.validate([
+    body('leader_id').optional().isString().notEmpty(),
+    body('leaderId').optional().isString().notEmpty(),
+    body('status').isString().isIn(['approved', 'rejected']),
+    body('reason').optional().isString().trim(),
+  ]),
+  UserController.verifyLeader
 );
 
 export default router;

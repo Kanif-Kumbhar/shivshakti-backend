@@ -5,6 +5,12 @@ const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
 
 export const supabase: SupabaseClient = createClient(supabaseUrl, supabaseServiceKey);
 
-console.log('✅ Supabase client initialized successfully');
+export const supabaseAdmin: SupabaseClient = createClient(supabaseUrl, supabaseServiceKey, {
+  auth: {
+    autoRefreshToken: false,
+    persistSession: false,
+  },
+});
 
+console.log('✅ Supabase client initialized successfully');
 export default supabase;

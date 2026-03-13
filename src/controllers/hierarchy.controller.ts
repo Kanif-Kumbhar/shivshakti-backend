@@ -282,4 +282,46 @@ export class HierarchyController {
     }
   }
 
+  // POST /api/v1/hierarchy/resolve-superiors
+  // Manually triggers superior resolution for a newly activated/verified user
+  // This is safely called by an admin or automatically after user activation
+  static async resolveSuperiors(req: Request, res: Response): Promise<void> {
+    try {
+      const { user_id, hierarchy_level, organizational_unit_id } = req.body;
+
+      if (!user_id || hierarchy_level === undefined || !organizational_unit_id) {
+        res.status(400).json({ 
+          success: false, 
+          error: 'user_id, hierarchy_level, and organizational_unit_id are required' 
+        });
+        return;
+      }
+
+      console.log(`🔗 Resolving superiors for user ${user_id} at level ${hierarchy_level}`);
+
+      const { data, error } = await supabase.rpc('resolve_pending_superiors', {
+        p_new_user_id: user_id,
+        p_hierarchy_level: hierarchy_level,
+        p_organizational_unit_id: organizational_unit_id,
+      });
+
+      if (error) {
+        throw error;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: 'Superiors resolved successfully',
+        resolved_count: data || 0,
+      });
+
+    } catch (error: any) {
+      console.error('❌ Error resolving superiors:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
 }

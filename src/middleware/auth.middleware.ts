@@ -55,6 +55,7 @@ export class AuthMiddleware {
           .single();
 
         if (error || !user) {
+          console.error(`❌ [AuthMiddleware.requireRole] User not found in DB. JWT userId: ${authReq.user.userId}`);
           ApiResponse.error(res, 'User not found', 404);
           return;
         }
@@ -142,6 +143,7 @@ export class AuthMiddleware {
           .single();
 
         if (error || !user) {
+          console.error(`❌ [AuthMiddleware.checkHierarchyLevel] User not found in DB. JWT userId: ${authReq.user.userId}`);
           ApiResponse.error(res, 'User not found', 404);
           return;
         }
