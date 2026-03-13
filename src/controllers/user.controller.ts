@@ -1728,22 +1728,22 @@ export class UserController {
    * Approve or reject a leader candidate (Chairman only)
    * POST /api/v1/user/verification/verify-leader
    */
-  static async verifyLeader(req: Request, res: Response): Promise<void> {
+ static async verifyLeader(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
       const chairmanId = authReq.user?.userId;
 
       const { leader_id, leaderId, status, reason } = req.body;
       const targetLeaderId = leader_id || leaderId;
-      const newStatus = status?.toLowerCase(); // 'approved' or 'rejected'
+      const newStatus = status?.toLowerCase();
 
       if (!targetLeaderId || !['approved', 'rejected'].includes(newStatus)) {
         ApiResponse.error(res, 'Leader ID and valid status (approved/rejected) are required', 400);
         return;
       }
 
-      // 1. Get Chairman's name for notes
-      const { data: chairman } = await supabase
+      // 1. Get Chairman's name
+      const { data: chairman } = await supabaseAdmin
         .from('users')
         .select('full_name')
         .eq('id', chairmanId)
@@ -1751,7 +1751,7 @@ export class UserController {
 
       // 2. Update User record
       const isApproved = newStatus === 'approved';
-      const { data: updatedUser, error: userError } = await supabase
+      const { data: updatedUser, error: userError } = await supabaseAdmin
         .from('users')
         .update({
           is_verified: isApproved,
@@ -1767,25 +1767,14 @@ export class UserController {
 
       if (userError) throw userError;
 
-      // 3. If approved, also approve their associated Vibhag
-      if (isApproved) {
-        await supabase
-          .from('vibhags')
-          .update({
-            verification_status: 'approved',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('leader_id', targetLeaderId);
-      } else {
-        // If rejected, mark vibhag as rejected too
-        await supabase
-          .from('vibhags')
-          .update({
-            verification_status: 'rejected',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('leader_id', targetLeaderId);
-      }
+      // 3. Update associated Vibhag
+      await supabaseAdmin
+        .from('vibhags')
+        .update({
+          verification_status: isApproved ? 'approved' : 'rejected',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('leader_id', targetLeaderId);
 
       const transformedUser = await UserController.transformUserWithSignedUrls(updatedUser);
       ApiResponse.success(res, transformedUser, `Leader ${newStatus} successfully`);
@@ -1794,4 +1783,5 @@ export class UserController {
       ApiResponse.error(res, `Failed to verify leader: ${error.message}`, 500);
     }
   }
+
 }
