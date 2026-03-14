@@ -26,7 +26,7 @@ export class HierarchyController {
         // Pending Approvals (Status pending)
         supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).eq('verification_status', 'pending').is('deleted_at', null),
         // Total Vibhags
-        supabaseAdmin.from('vibhags').select('*', { head: true, count: 'exact' }).is('deleted_at', null)
+        supabaseAdmin.from('vibhags').select('*', { head: true, count: 'exact' }).is('deleted_at', null),
         supabase.from('vibhags_unified').select('*', { head: true, count: 'exact' }).is('deleted_at', null)
       ]);
 
