@@ -11,6 +11,18 @@ router.get(
   HierarchyController.getUnits
 );
 
+// Public route to get unique districts
+router.get(
+  '/public/districts',
+  HierarchyController.getPublicDistricts
+);
+
+// Public route to get vibhags by district
+router.get(
+  '/public/vibhags',
+  HierarchyController.getPublicVibhags
+);
+
 // Validate all other routes with Authentication
 router.use(AuthMiddleware.authenticate);
 
