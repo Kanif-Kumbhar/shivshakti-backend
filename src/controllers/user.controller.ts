@@ -34,7 +34,7 @@ export class UserController {
     if (!path) return null;
 
     try {
-      const { data, error } = await supabase.storage
+      const { data, error } = await supabaseAdmin.storage
         .from('user-documents')
         .createSignedUrl(path, expiresIn);
 

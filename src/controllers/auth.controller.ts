@@ -824,9 +824,10 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
       if (!email) missing.push('email');
       if (!password) missing.push('password');
       if (!full_name) missing.push('full_name');
-      if (!pin_hash) missing.push('pin_hash');
+      // if (!pin_hash) missing.push('pin_hash');
 
       if (missing.length > 0) {
+        console.log('❌ Missing fields:', missing);  
         res.status(400).json({
           success: false,
           message: `Missing required fields: ${missing.join(', ')}`,
@@ -960,7 +961,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
           gender: gender ?? null,
           aadhaar_url: aadhaar_url ?? null,
           photo_url: photo_url ?? null,
-          pin_hash,
+          pin_hash: pin_hash ?? null,
           encrypted_recovery_key: encrypted_recovery_key ?? null,
           recovery_key_salt: recovery_key_salt ?? null,
           agreement_accepted: true,
@@ -995,6 +996,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
       // was waiting for a superior at this level in this org unit.
       if (organizationalUnitId && invitation.hierarchy_level >= 1) {
         try {
+          console.log('📥 activate-account body:', JSON.stringify(req.body, null, 2));
           await supabase.rpc('resolve_pending_superiors', {
             p_new_user_id: newUser.id,
             p_hierarchy_level: invitation.hierarchy_level,
