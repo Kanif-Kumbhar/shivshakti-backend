@@ -18,14 +18,15 @@ export class HierarchyController {
         totalVibhagsRes
       ] = await Promise.all([
         // Total Sabhasadh Members
-        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').is('deleted_at', null),
+        supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').is('deleted_at', null),
         // Active Members
-        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').eq('is_active', true).is('deleted_at', null),
+        supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').eq('is_active', true).is('deleted_at', null),
         // Total Leaders (Level 0 and up, excluding Sabhasadh)
-        supabase.from('users').select('*', { head: true, count: 'exact' }).neq('registration_type', 'sabhasadh').is('deleted_at', null),
+        supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).neq('registration_type', 'sabhasadh').is('deleted_at', null),
         // Pending Approvals (Status pending)
-        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('verification_status', 'pending').is('deleted_at', null),
+        supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).eq('verification_status', 'pending').is('deleted_at', null),
         // Total Vibhags
+        supabaseAdmin.from('vibhags').select('*', { head: true, count: 'exact' }).is('deleted_at', null)
         supabase.from('vibhags_unified').select('*', { head: true, count: 'exact' }).is('deleted_at', null)
       ]);
 

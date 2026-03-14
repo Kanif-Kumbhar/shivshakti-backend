@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { AuthRequest } from '../types/auth.types';
-import supabase from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 import { ApiResponse } from '../utils/apiResponse.util';
 import { logger } from '../utils/logger.util';
 
@@ -530,7 +530,7 @@ export class EnquiryController {
         return;
       }
 
-      const { error } = await supabase.from('business_enquiries').delete().eq('id', enquiryId);
+      const { error } = await supabaseAdmin.from('business_enquiries').delete().eq('id', enquiryId);
 
       if (error) throw error;
 

@@ -28,121 +28,90 @@ export class UserController {
   }
 
   private static async getSignedUrl(
-    path: string | null,
-    expiresIn: number = 604800 // 7 days
-  ): Promise<string | null> {
-    if (!path) return null;
+  path: string | null,
+  expiresIn: number = 604800
+): Promise<string | null> {
+  if (!path) return null;
+  try {
+    const { data, error } = await supabaseAdmin.storage  // ← was supabase
+      .from('user-documents')
+      .createSignedUrl(path, expiresIn);
+    if (error) {
+      console.error(`Failed to create signed URL for ${path}:`, error);
+      return null;
+    }
+    return data.signedUrl;
+  } catch (error) {
+    console.error('Error creating signed URL:', error);
+    return null;
+  }
+}
+
+
+ static async transformUserWithSignedUrls(user: any): Promise<any> {
+  console.log('🔄 Transforming user data for:', user.full_name);
+
+  const generateSignedUrl = async (rawUrl: string | null): Promise<string | null> => {
+    if (!rawUrl) return null;
+
+    // Extract storage path from full Supabase URL
+    // Handles both /object/public/... and /object/sign/... formats
+    let storagePath: string | null = null;
+
+    const publicMatch = rawUrl.match(/\/object\/(?:public|sign)\/user-documents\/(.+?)(\?|$)/);
+    if (publicMatch) {
+      storagePath = publicMatch[1];
+    } else if (!rawUrl.startsWith('http')) {
+      // Already a plain path
+      storagePath = rawUrl;
+    }
+
+    if (!storagePath) return rawUrl; // Return as-is if can't parse
+
+    console.log('📂 Extracted storage path:', storagePath);
 
     try {
       const { data, error } = await supabaseAdmin.storage
         .from('user-documents')
-        .createSignedUrl(path, expiresIn);
+        .createSignedUrl(storagePath, 3600 * 24 * 7); // 7 days
 
-      if (error) {
-        console.error(`Failed to create signed URL for ${path}:`, error);
-        return null;
+      if (error || !data?.signedUrl) {
+        // Fallback: return original URL if signing fails
+        return rawUrl;
       }
-
       return data.signedUrl;
-    } catch (error) {
-      console.error('Error creating signed URL:', error);
-      return null;
+    } catch {
+      return rawUrl; // Fallback to original
     }
-  }
+  };
 
-  private static async transformUserWithSignedUrls(user: any): Promise<any> {
-    try {
-      console.log('🔄 Transforming user data for:', user.full_name);
+  const storagePaths = {
+    photo: user.photo_url || null,
+    aadhaar: user.aadhaar_url || null,
+    pan: user.pan_url || null,
+  };
 
-      // Extract paths (will be null if URL is null/empty)
-      const photoPath = UserController.extractStoragePath(user.photo_url);
-      const aadhaarPath = UserController.extractStoragePath(user.aadhaar_url);
-      const panPath = UserController.extractStoragePath(user.pan_url);
+  console.log('📂 Storage paths:', {
+    photo: storagePaths.photo ? 'exists' : 'null',
+    aadhaar: storagePaths.aadhaar ? 'exists' : 'null',
+    pan: storagePaths.pan ? 'exists' : 'null',
+  });
 
-      console.log('📂 Storage paths:', {
-        photo: photoPath ? 'exists' : 'null',
-        aadhaar: aadhaarPath ? 'exists' : 'null',
-        pan: panPath ? 'exists' : 'null',
-      });
+  const [photoUrl, aadhaarUrl, panUrl] = await Promise.all([
+    generateSignedUrl(storagePaths.photo),
+    generateSignedUrl(storagePaths.aadhaar),
+    generateSignedUrl(storagePaths.pan),
+  ]);
 
-      // ✅ Only get signed URLs for paths that exist
-      const [photoSignedUrl, aadhaarSignedUrl, panSignedUrl] = await Promise.all([
-        photoPath ? UserController.getSignedUrl(photoPath) : Promise.resolve(null),
-        aadhaarPath ? UserController.getSignedUrl(aadhaarPath) : Promise.resolve(null),
-        panPath ? UserController.getSignedUrl(panPath) : Promise.resolve(null),
-      ]);
+  console.log('✅ Signed URLs generated successfully');
 
-      console.log('✅ Signed URLs generated successfully');
-
-      return {
-        id: user.id,
-        user_id: user.id,
-        phone: user.phone,
-        auth_uid: user.auth_uid,
-        full_name: user.full_name,
-        name: user.full_name,
-        registration_type: user.registration_type,
-        work: user.registration_type,
-        hierarchy_level: user.hierarchy_level,
-        address: user.address || null,
-        district: user.district || null,
-        village: user.village || null,
-        email: user.email || null,
-        dob: user.dob || null,
-        date_of_birth: user.dob || null,
-        gender: user.gender || null,
-        photo_url: photoSignedUrl || user.photo_url || null,
-        photourl: photoSignedUrl || user.photo_url || null,
-        aadhaar_url: aadhaarSignedUrl || user.aadhaar_url || null,
-        aadhaarurl: aadhaarSignedUrl || user.aadhaar_url || null,
-        pan_url: panSignedUrl || user.pan_url || null,
-        panurl: panSignedUrl || user.pan_url || null,
-        is_verified: user.is_verified || false,
-        verification_status: user.verification_status || 'pending',
-        verified_by: user.verified_by || null,
-        verified_at: user.verified_at || null,
-        verification_notes: user.verification_notes || null,
-        agreement_accepted: user.agreement_accepted || false,
-        agreement_accepted_at: user.agreement_accepted_at || null,
-        pin_hash: user.pin_hash || null, // ✅ IMPORTANT: Include pin_hash for login flow
-        created_at: user.created_at,
-        createdat: user.created_at,
-        updated_at: user.updated_at,
-        last_login_at: user.last_login_at || null,
-        vibhag_id: user.vibhag_id || null,
-        vibhag_name: user.vibhag_name || null,
-        leader_id: user.leader_id || null,
-        leader_name: user.leader_name || null,
-        account_status: user.account_status || 'ACTIVE',
-      };
-    } catch (error: any) {
-      console.error('❌ Transform user error:', error);
-      console.error('Stack:', error.stack);
-
-      // ✅ Fallback: Return basic user data if transformation fails
-      return {
-        id: user.id,
-        user_id: user.id,
-        phone: user.phone,
-        auth_uid: user.auth_uid,
-        full_name: user.full_name,
-        name: user.full_name,
-        registration_type: user.registration_type,
-        email: user.email || null,
-        photo_url: user.photo_url || null,
-        photourl: user.photo_url || null,
-        aadhaar_url: user.aadhaar_url || null,
-        aadhaarurl: user.aadhaar_url || null,
-        pan_url: user.pan_url || null,
-        panurl: user.pan_url || null,
-        agreement_accepted: user.agreement_accepted || false,
-        pin_hash: user.pin_hash || null,
-        vibhag_id: user.vibhag_id || null,
-        leader_id: user.leader_id || null,
-        account_status: user.account_status || 'ACTIVE',
-      };
-    }
-  }
+  return {
+    ...user,
+    photo_url: photoUrl,
+    aadhaar_url: aadhaarUrl,
+    pan_url: panUrl,
+  };
+}
 
   static async updateDocuments(req: Request, res: Response): Promise<void> {
     try {
@@ -194,7 +163,7 @@ export class UserController {
       console.log('📝 Update data:', updateData);
 
       // Update user in database
-      const { data: updatedUser, error } = await supabase
+      const { data: updatedUser, error } = await supabaseAdmin
         .from('users')
         .update(updateData)
         .eq('id', userId)
@@ -253,7 +222,7 @@ export class UserController {
 
       // Authorization check for cross-user access
       if (requestedUserId && requestedUserId !== authenticatedUserId) {
-        const { data: authUser, error: authError } = await supabase
+        const { data: authUser, error: authError } = await supabaseAdmin
           .from('users')
           .select('registration_type, vibhag_id')
           .eq('id', authenticatedUserId)
@@ -265,7 +234,7 @@ export class UserController {
           return;
         }
 
-        const { data: targetUser, error: targetError } = await supabase
+        const { data: targetUser, error: targetError } = await supabaseAdmin
           .from('users')
           .select('vibhag_id, registration_type')
           .eq('id', targetUserId)
@@ -294,7 +263,7 @@ export class UserController {
       }
 
       console.log('🔍 Fetching user from database...');
-      const { data: user, error } = await supabase
+      const { data: user, error } = await supabaseAdmin
         .from('users')
         .select('*')
         .eq('id', targetUserId)
@@ -319,7 +288,7 @@ export class UserController {
       let vibhagData = null;
       if (user.vibhag_id) {
         console.log('🔍 Fetching vibhag data...');
-        const { data: vibhag } = await supabase
+        const { data: vibhag } = await supabaseAdmin
           .from('vibhags')
           .select('id, vibhag_name, district')
           .eq('id', user.vibhag_id)
@@ -333,7 +302,7 @@ export class UserController {
       let leaderData = null;
       if (user.leader_id) {
         console.log('🔍 Fetching leader data...');
-        const { data: leader } = await supabase
+        const { data: leader } = await supabaseAdmin
           .from('users')
           .select('id, full_name, phone, photo_url')
           .eq('id', user.leader_id)
@@ -438,7 +407,7 @@ export class UserController {
         updateData.photo_url = photo_url || photoUrl;
       }
 
-      const { data: updatedUser, error } = await supabase
+      const { data: updatedUser, error } = await supabaseAdmin
         .from('users')
         .update(updateData)
         .eq('id', authReq.user.userId)
@@ -482,7 +451,7 @@ export class UserController {
         return;
       }
 
-      const { data: updatedUser, error } = await supabase
+      const { data: updatedUser, error } = await supabaseAdmin
         .from('users')
         .update({
           photo_url: imageUrl,
@@ -525,7 +494,7 @@ export class UserController {
 
       const { current_pin, new_pin } = req.body;
 
-      const { data: user, error: fetchError } = await supabase
+      const { data: user, error: fetchError } = await supabaseAdmin
         .from('users')
         .select('pin_hash')
         .eq('id', authReq.user.userId)
@@ -541,7 +510,7 @@ export class UserController {
         return;
       }
 
-      const { error: updateError } = await supabase
+      const { error: updateError } = await supabaseAdmin
         .from('users')
         .update({
           pin_hash: new_pin,
@@ -567,7 +536,7 @@ export class UserController {
         return;
       }
 
-      const { error } = await supabase
+      const { error } = await supabaseAdmin
         .from('users')
         .update({
           deleted_at: new Date().toISOString(),
@@ -1728,22 +1697,22 @@ export class UserController {
    * Approve or reject a leader candidate (Chairman only)
    * POST /api/v1/user/verification/verify-leader
    */
-  static async verifyLeader(req: Request, res: Response): Promise<void> {
+ static async verifyLeader(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
       const chairmanId = authReq.user?.userId;
 
       const { leader_id, leaderId, status, reason } = req.body;
       const targetLeaderId = leader_id || leaderId;
-      const newStatus = status?.toLowerCase(); // 'approved' or 'rejected'
+      const newStatus = status?.toLowerCase();
 
       if (!targetLeaderId || !['approved', 'rejected'].includes(newStatus)) {
         ApiResponse.error(res, 'Leader ID and valid status (approved/rejected) are required', 400);
         return;
       }
 
-      // 1. Get Chairman's name for notes
-      const { data: chairman } = await supabase
+      // 1. Get Chairman's name
+      const { data: chairman } = await supabaseAdmin
         .from('users')
         .select('full_name')
         .eq('id', chairmanId)
@@ -1751,7 +1720,7 @@ export class UserController {
 
       // 2. Update User record
       const isApproved = newStatus === 'approved';
-      const { data: updatedUser, error: userError } = await supabase
+      const { data: updatedUser, error: userError } = await supabaseAdmin
         .from('users')
         .update({
           is_verified: isApproved,
@@ -1767,25 +1736,14 @@ export class UserController {
 
       if (userError) throw userError;
 
-      // 3. If approved, also approve their associated Vibhag
-      if (isApproved) {
-        await supabase
-          .from('vibhags')
-          .update({
-            verification_status: 'approved',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('leader_id', targetLeaderId);
-      } else {
-        // If rejected, mark vibhag as rejected too
-        await supabase
-          .from('vibhags')
-          .update({
-            verification_status: 'rejected',
-            updated_at: new Date().toISOString(),
-          })
-          .eq('leader_id', targetLeaderId);
-      }
+      // 3. Update associated Vibhag
+      await supabaseAdmin
+        .from('vibhags')
+        .update({
+          verification_status: isApproved ? 'approved' : 'rejected',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('leader_id', targetLeaderId);
 
       const transformedUser = await UserController.transformUserWithSignedUrls(updatedUser);
       ApiResponse.success(res, transformedUser, `Leader ${newStatus} successfully`);
@@ -1794,4 +1752,5 @@ export class UserController {
       ApiResponse.error(res, `Failed to verify leader: ${error.message}`, 500);
     }
   }
+
 }
