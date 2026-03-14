@@ -3,7 +3,7 @@ import { FirebaseService } from './firebase.service';
 import { UserService } from './user.service';
 import { JWTUtil } from '../utils/jwt.util';
 import { logger } from '../utils/logger.util';
-import { supabase } from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 
 export class AuthService {
   static async verifyOTPAndAuthenticate(request: IVerifyOTPRequest): Promise<IAuthResponse> {
@@ -205,14 +205,14 @@ export class AuthService {
 
         if (vibhagError || !newVibhag) {
           // Rollback user creation
-          await supabase.from('users').delete().eq('id', newUser.id);
+          await supabaseAdmin.from('users').delete().eq('id', newUser.id);
           throw new Error('Failed to create vibhag');
         }
 
         console.log('✅ Vibhag created:', newVibhag.id);
 
         // Update user with vibhag_id
-        await supabase.from('users').update({ vibhag_id: newVibhag.id }).eq('id', newUser.id);
+        await supabaseAdmin.from('users').update({ vibhag_id: newVibhag.id }).eq('id', newUser.id);
 
         const accessToken = JWTUtil.generateAccessToken(newUser.id, phone, email, 'email');
         const refreshToken = JWTUtil.generateRefreshToken(newUser.id);

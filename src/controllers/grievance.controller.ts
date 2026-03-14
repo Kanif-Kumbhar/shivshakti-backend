@@ -1,6 +1,6 @@
 import { Response } from 'express';
 import { AuthRequest } from '../types/auth.types';
-import supabase from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 import { ApiResponse } from '../utils/apiResponse.util';
 import { logger } from '../utils/logger.util';
 import { FileUploadUtil } from '../utils/fileupload.utils';
@@ -369,7 +369,7 @@ export class GrievanceController {
       await FileUploadUtil.deleteFolder(userId, grievance.grievance_number);
 
       // Delete grievance
-      const { error } = await supabase.from('grievances').delete().eq('id', grievanceId);
+      const { error } = await supabaseAdmin.from('grievances').delete().eq('id', grievanceId);
 
       if (error) throw error;
 

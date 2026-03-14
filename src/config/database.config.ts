@@ -1,4 +1,4 @@
-import { supabase } from './supabase.config';
+import { supabase, supabaseAdmin } from './supabase.config';
 import { logger } from '../utils/logger.util';
 
 export class DatabaseConfig {
@@ -6,7 +6,7 @@ export class DatabaseConfig {
   static async initialize(): Promise<void> {
     try {
       // Test connection
-      const { error } = await supabase.from('users').select('count').limit(1);
+      const { error } = await supabaseAdmin.from('users').select('count').limit(1);
 
       if (error) throw error;
 
@@ -20,7 +20,7 @@ export class DatabaseConfig {
   // Health check
   static async healthCheck(): Promise<boolean> {
     try {
-      const { error } = await supabase.from('users').select('count').limit(1);
+      const { error } = await supabaseAdmin.from('users').select('count').limit(1);
       return !error;
     } catch {
       return false;

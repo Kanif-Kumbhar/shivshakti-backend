@@ -1,4 +1,4 @@
-import supabase from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 import crypto from 'crypto';
 import { logger } from '../utils/logger.util';
 
@@ -14,7 +14,7 @@ export class RefreshTokenService {
       const token = crypto.randomBytes(64).toString('hex');
       const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
 
-      const { error } = await supabase.from('refresh_tokens').insert([
+      const { error } = await supabaseAdmin.from('refresh_tokens').insert([
         {
           user_id: userId,
           token_hash: tokenHash,
