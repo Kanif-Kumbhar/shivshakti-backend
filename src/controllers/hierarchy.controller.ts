@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { supabase } from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 
 export class HierarchyController {
   
@@ -18,15 +18,16 @@ export class HierarchyController {
         totalVibhagsRes
       ] = await Promise.all([
         // Total Sabhasadh Members
-        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').is('deleted_at', null),
+        supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').is('deleted_at', null),
         // Active Members
-        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').eq('is_active', true).is('deleted_at', null),
+        supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).eq('registration_type', 'sabhasadh').eq('is_active', true).is('deleted_at', null),
         // Total Leaders (Level 0 and up, excluding Sabhasadh)
-        supabase.from('users').select('*', { head: true, count: 'exact' }).neq('registration_type', 'sabhasadh').is('deleted_at', null),
+        supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).neq('registration_type', 'sabhasadh').is('deleted_at', null),
         // Pending Approvals (Status pending)
-        supabase.from('users').select('*', { head: true, count: 'exact' }).eq('verification_status', 'pending').is('deleted_at', null),
+        supabaseAdmin.from('users').select('*', { head: true, count: 'exact' }).eq('verification_status', 'pending').is('deleted_at', null),
         // Total Vibhags
-        supabase.from('vibhags').select('*', { head: true, count: 'exact' }).is('deleted_at', null)
+        supabaseAdmin.from('vibhags').select('*', { head: true, count: 'exact' }).is('deleted_at', null),
+        supabase.from('vibhags_unified').select('*', { head: true, count: 'exact' }).is('deleted_at', null)
       ]);
 
       const stats = {
@@ -317,6 +318,74 @@ export class HierarchyController {
 
     } catch (error: any) {
       console.error('❌ Error resolving superiors:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
+  // GET /api/v1/hierarchy/public/districts
+  // Returns a list of unique districts from verified vibhags
+  static async getPublicDistricts(req: Request, res: Response): Promise<void> {
+    try {
+      console.log('🌍 Fetching public districts...');
+
+      const { data, error } = await supabaseAdmin
+        .from('vibhags_unified')
+        .select('district')
+        .eq('verification_status', 'verified')
+        .is('deleted_at', null);
+
+      if (error) throw error;
+
+      // Extract unique districts and sort
+      const districts = Array.from(new Set(data.map(item => item.district)))
+        .filter(d => !!d)
+        .sort();
+
+      res.status(200).json({
+        success: true,
+        data: districts,
+      });
+
+    } catch (error: any) {
+      console.error('❌ Error fetching districts:', error);
+      res.status(500).json({
+        success: false,
+        error: error.message || 'Internal server error',
+      });
+    }
+  }
+
+  // GET /api/v1/hierarchy/public/vibhags?district=...
+  // Returns a list of verified vibhags for a given district
+  static async getPublicVibhags(req: Request, res: Response): Promise<void> {
+    try {
+      const district = req.query.district as string;
+      console.log(`🌍 Fetching public vibhags for district: ${district || 'all'}`);
+
+      let query = supabaseAdmin
+        .from('vibhags_unified')
+        .select('id, vibhag_name, district')
+        .eq('verification_status', 'verified')
+        .is('deleted_at', null);
+
+      if (district) {
+        query = query.eq('district', district);
+      }
+
+      const { data, error } = await query.order('vibhag_name', { ascending: true });
+
+      if (error) throw error;
+
+      res.status(200).json({
+        success: true,
+        data: data || [],
+      });
+
+    } catch (error: any) {
+      console.error('❌ Error fetching vibhags:', error);
       res.status(500).json({
         success: false,
         error: error.message || 'Internal server error',

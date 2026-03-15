@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { supabase } from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 
 export interface InvitationData {
   invited_by: string;
@@ -145,7 +145,7 @@ export class InvitationService {
     }
 
     if (invitation.status === 'expired' || new Date(invitation.token_expires_at) < new Date()) {
-      await supabase.from('user_invitations').update({ status: 'expired' }).eq('id', invitation.id);
+      await supabaseAdmin.from('user_invitations').update({ status: 'expired' }).eq('id', invitation.id);
 
       throw Object.assign(
         new Error(

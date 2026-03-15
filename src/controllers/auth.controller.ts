@@ -48,7 +48,7 @@ export class AuthController {
     const refreshExpiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000); // 30 days
 
     // Store in dedicated refresh_tokens table (Phase 2 security hardening)
-    await supabase.from('refresh_tokens').upsert(
+    await supabaseAdmin.from('refresh_tokens').upsert(
       {
         user_id: userId,
         token: refreshToken,
@@ -59,7 +59,7 @@ export class AuthController {
     );
 
     // Also update users.last_login_at
-    await supabase
+    await supabaseAdmin
       .from('users')
       .update({ last_login_at: new Date().toISOString() })
       .eq('id', userId);
@@ -105,7 +105,7 @@ export class AuthController {
       const supabaseUid = authData.user.id;
 
       // Step 2: Look up user by auth_uid (O(1) — never listUsers())
-      const { data: user, error: userError } = await supabase
+      const { data: user, error: userError } = await supabaseAdmin
         .from('users')
         .select(
           'id, email, phone, full_name, registration_type, hierarchy_level, is_active, account_status, is_verified, verification_status, verification_notes, deleted_at'
@@ -595,7 +595,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
     }
 
     // ── Get caller's info ────────────────────────────────
-    const { data: caller, error: callerError } = await supabase
+    const { data: caller, error: callerError } = await supabaseAdmin
       .from('users')
       .select('id, hierarchy_level, registration_type, is_active')
       .eq('id', callerUserId)
@@ -651,7 +651,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
 
     // ── Check for duplicate pending invitation ───────────
     if (effectiveEmail) {
-      const { data: existingInv } = await supabase
+      const { data: existingInv } = await supabaseAdmin
         .from('user_invitations')
         .select('id')
         .eq('target_email', effectiveEmail)
@@ -668,7 +668,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
       }
 
       // ── Check not already registered ──────────────────
-      const { data: existingUser } = await supabase
+      const { data: existingUser } = await supabaseAdmin
         .from('users')
         .select('id')
         .eq('email', effectiveEmail)
@@ -684,7 +684,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
     // ── Check for duplicate pending invitation by phone ──
     if (effectivePhone && !effectiveEmail) {
       const normalizedPhone = Validators.normalizePhone(effectivePhone);
-      const { data: existingPhoneInv } = await supabase
+      const { data: existingPhoneInv } = await supabaseAdmin
         .from('user_invitations')
         .select('id')
         .eq('target_phone', normalizedPhone)
@@ -700,7 +700,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
         return;
       }
 
-      const { data: existingPhoneUser } = await supabase
+      const { data: existingPhoneUser } = await supabaseAdmin
         .from('users')
         .select('id')
         .eq('phone', normalizedPhone)
@@ -824,9 +824,10 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
       if (!email) missing.push('email');
       if (!password) missing.push('password');
       if (!full_name) missing.push('full_name');
-      if (!pin_hash) missing.push('pin_hash');
+      // if (!pin_hash) missing.push('pin_hash');
 
       if (missing.length > 0) {
+        console.log('❌ Missing fields:', missing);  
         res.status(400).json({
           success: false,
           message: `Missing required fields: ${missing.join(', ')}`,
@@ -960,7 +961,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
           gender: gender ?? null,
           aadhaar_url: aadhaar_url ?? null,
           photo_url: photo_url ?? null,
-          pin_hash,
+          pin_hash: pin_hash ?? null,
           encrypted_recovery_key: encrypted_recovery_key ?? null,
           recovery_key_salt: recovery_key_salt ?? null,
           agreement_accepted: true,
@@ -995,6 +996,7 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
       // was waiting for a superior at this level in this org unit.
       if (organizationalUnitId && invitation.hierarchy_level >= 1) {
         try {
+          console.log('📥 activate-account body:', JSON.stringify(req.body, null, 2));
           await supabase.rpc('resolve_pending_superiors', {
             p_new_user_id: newUser.id,
             p_hierarchy_level: invitation.hierarchy_level,

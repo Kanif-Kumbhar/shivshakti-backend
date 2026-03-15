@@ -90,7 +90,7 @@ router.post(
       .trim()
       .isLength({ min: 2, max: 255 })
       .withMessage('Full name is required (2–255 characters)'),
-    body('pin_hash').isString().notEmpty().withMessage('PIN hash is required'),
+    body('pin_hash').optional().isString().withMessage('Invalid value'),  // ✅ was: .notEmpty().withMessage('PIN hash is required')
     body('agreement_accepted')
       .isBoolean()
       .equals('true')
