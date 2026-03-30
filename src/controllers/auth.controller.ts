@@ -180,7 +180,7 @@ export class AuthController {
    * Self-registration for village-level users (leader, leaderAssistant, sabhasadh)
    * and the founder chairman (requires activation code).
    */
-  static async registerSelf(req: Request, res: Response): Promise<void> {
+ static async registerSelf(req: Request, res: Response): Promise<void> {
   try {
     const {
       email,
@@ -205,27 +205,24 @@ export class AuthController {
       chairman_activation_code,
     } = req.body;
 
-    // ── Validate registration_type ───────────────────────
+    // Validate registration_type
     const isChairman = registration_type === CHAIRMAN_ROLE;
-    const isSelfRegAllowed =
-      isChairman || SELF_REGISTER_ROLES.includes(registration_type as RegistrationType);
-
+    const isSelfRegAllowed = isChairman || SELF_REGISTER_ROLES.includes(registration_type as RegistrationType);
     if (!isSelfRegAllowed) {
       res.status(403).json({
         success: false,
-        message: `Self-registration is not allowed for role "${registration_type}". You must be invited by your superior.`,
+        message: `Self-registration is not allowed for role ${registration_type}. You must be invited by your superior.`,
       });
       return;
     }
 
-    // ── Chairman guard ────────────────────────────────────
+    // Chairman guard
     if (isChairman) {
       const expectedCode = process.env.CHAIRMAN_ACTIVATION_CODE;
       if (!expectedCode || !chairman_activation_code || chairman_activation_code !== expectedCode) {
         res.status(403).json({ success: false, message: 'Invalid chairman activation code.' });
         return;
       }
-
       const { data: existingChairman } = await supabaseAdmin
         .from('users')
         .select('id')
@@ -233,7 +230,6 @@ export class AuthController {
         .eq('is_active', true)
         .is('deleted_at', null)
         .maybeSingle();
-
       if (existingChairman) {
         res.status(409).json({
           success: false,
@@ -243,7 +239,7 @@ export class AuthController {
       }
     }
 
-    // ── Required fields ──────────────────────────────────
+    // Required fields
     if (!email || !password || !full_name || !registration_type) {
       res.status(400).json({
         success: false,
@@ -251,14 +247,18 @@ export class AuthController {
       });
       return;
     }
-
     if (!agreement_accepted) {
-      res.status(400).json({ success: false, message: 'You must accept the agreement to register.' });
+      res.status(400).json({
+        success: false,
+        message: 'You must accept the agreement to register.',
+      });
       return;
     }
-
     if (!pin_hash) {
-      res.status(400).json({ success: false, message: 'PIN is required to secure your account.' });
+      res.status(400).json({
+        success: false,
+        message: 'PIN is required to secure your account.',
+      });
       return;
     }
 
@@ -270,14 +270,13 @@ export class AuthController {
       return;
     }
 
-    // ── Duplicate email check ────────────────────────────
+    // Duplicate email check
     const { data: existingEmail } = await supabaseAdmin
       .from('users')
       .select('id')
       .eq('email', normalizedEmail)
       .is('deleted_at', null)
       .maybeSingle();
-
     if (existingEmail) {
       res.status(409).json({
         success: false,
@@ -286,7 +285,7 @@ export class AuthController {
       return;
     }
 
-    // ── Duplicate phone check ────────────────────────────
+    // Duplicate phone check
     if (normalizedPhone) {
       const { data: existingPhone } = await supabaseAdmin
         .from('users')
@@ -294,14 +293,16 @@ export class AuthController {
         .eq('phone', normalizedPhone)
         .is('deleted_at', null)
         .maybeSingle();
-
       if (existingPhone) {
-        res.status(409).json({ success: false, message: 'This phone number is already registered.' });
+        res.status(409).json({
+          success: false,
+          message: 'This phone number is already registered.',
+        });
         return;
       }
     }
 
-    // ── Leader: validate vibhag + optional MC Head ────────
+    // Leader — validate vibhag + optional MC Head
     if (registration_type === RegistrationType.LEADER) {
       if (!district || !village) {
         res.status(400).json({
@@ -310,7 +311,6 @@ export class AuthController {
         });
         return;
       }
-
       const { data: existingVibhag } = await supabaseAdmin
         .from('vibhags')
         .select('id')
@@ -318,15 +318,13 @@ export class AuthController {
         .eq('vibhag_name', village)
         .is('deleted_at', null)
         .maybeSingle();
-
       if (existingVibhag) {
         res.status(409).json({
           success: false,
-          message: `A vibhag named "${village}" already exists in ${district}. Please use a different village name.`,
+          message: `A vibhag named ${village} already exists in ${district}. Please use a different village name.`,
         });
         return;
       }
-
       if (mini_cluster_head_id) {
         const { data: mcHead } = await supabaseAdmin
           .from('users')
@@ -336,7 +334,6 @@ export class AuthController {
           .eq('is_active', true)
           .is('deleted_at', null)
           .maybeSingle();
-
         if (!mcHead) {
           res.status(400).json({
             success: false,
@@ -347,7 +344,7 @@ export class AuthController {
       }
     }
 
-    // ── Sabhasadh / LeaderAssistant: validate vibhag ─────
+    // Sabhasadh & LeaderAssistant — validate vibhag
     if (
       registration_type === RegistrationType.SABHASADH ||
       registration_type === RegistrationType.LEADERASSISTANT
@@ -359,7 +356,6 @@ export class AuthController {
         });
         return;
       }
-
       if (!vibhag_id && district && village) {
         const { data: matchedVibhag } = await supabaseAdmin
           .from('vibhags')
@@ -369,28 +365,24 @@ export class AuthController {
           .eq('is_active', true)
           .is('deleted_at', null)
           .maybeSingle();
-
         if (!matchedVibhag) {
           res.status(404).json({
             success: false,
-            message: `No active vibhag found for "${village}" in ${district}. Ask your Group Leader to register first.`,
+            message: `No active vibhag found for ${village} in ${district}. Ask your Group Leader to register first.`,
           });
           return;
         }
-
         req.body.vibhag_id = matchedVibhag.id;
         req.body.leader_id = matchedVibhag.leader_id;
       }
     }
 
-    // ── Create Supabase Auth account ──────────────────────
-    // NOTE: supabase (not supabaseAdmin) is intentional here — auth.admin calls stay on original client
+    // Create Supabase Auth account
     const { data: authUser, error: authError } = await supabase.auth.admin.createUser({
       email: normalizedEmail,
       password,
       email_confirm: true,
     });
-
     if (authError || !authUser.user) {
       const isDuplicateAuth = authError?.message?.toLowerCase().includes('already');
       res.status(isDuplicateAuth ? 409 : 500).json({
@@ -403,26 +395,23 @@ export class AuthController {
     }
 
     const authUid = authUser.user.id;
-
     const resolvedVibhagId: string | null = req.body.vibhag_id ?? null;
     const resolvedLeaderId: string | null = req.body.leader_id ?? null;
-
     const isSabhasadh = registration_type === RegistrationType.SABHASADH;
     const isLeader = registration_type === RegistrationType.LEADER;
+    const isLeaderAssistant = registration_type === RegistrationType.LEADERASSISTANT;
     const hierarchyLevel = isChairman ? 7 : 0;
 
-    const superiorId: string | null = isSabhasadh
-      ? (resolvedLeaderId ?? null)
+    const superiorId: string | null = isSabhasadh || isLeaderAssistant
+      ? resolvedLeaderId ?? null
       : isLeader
-        ? (mini_cluster_head_id ?? null)
-        : null;
+      ? mini_cluster_head_id ?? null
+      : null;
 
-    const superiorResolutionStatus: string =
-      isLeader && !mini_cluster_head_id ? 'pending' : 'resolved';
-
+    const superiorResolutionStatus: string = isLeader && !mini_cluster_head_id ? 'pending' : 'resolved';
     const intendedSuperiorLevel: number | null = isLeader && !mini_cluster_head_id ? 1 : null;
 
-    // ── Insert user record (supabaseAdmin bypasses RLS) ──
+    // Insert user record
     const { data: newUser, error: insertError } = await supabaseAdmin
       .from('users')
       .insert({
@@ -450,10 +439,12 @@ export class AuthController {
         superior_resolution_status: superiorResolutionStatus,
         intended_superior_level: intendedSuperiorLevel,
         is_active: true,
-        is_verified: isChairman || isSabhasadh,
-        verification_status: isChairman || isSabhasadh ? 'approved' : 'pending',
-        verified_by: isSabhasadh ? (resolvedLeaderId ?? null) : null,
-        verified_at: isChairman || isSabhasadh ? new Date().toISOString() : null,
+        // ✅ Only chairman is auto-verified
+        // leader, groupLeaderAssistant, sabhasadh all wait for manual verification
+        is_verified: isChairman,
+        verification_status: isChairman ? 'approved' : 'pending',
+        verified_by: null,
+        verified_at: isChairman ? new Date().toISOString() : null,
       })
       .select('id, email, phone, full_name, registration_type, hierarchy_level, is_verified, verification_status')
       .single();
@@ -467,7 +458,7 @@ export class AuthController {
       return;
     }
 
-    // ── For Leader: create vibhag + optionally link MC Head org unit ──
+    // For Leader — create vibhag + optionally link MC Head org unit
     if (isLeader) {
       const { data: newVibhag, error: vibhagError } = await supabaseAdmin
         .from('vibhags')
@@ -493,35 +484,40 @@ export class AuthController {
       }
 
       const updatePayload: Record<string, any> = { vibhag_id: newVibhag.id };
-
       if (mini_cluster_head_id) {
         const { data: mcHead } = await supabaseAdmin
           .from('users')
           .select('organizational_unit_id')
           .eq('id', mini_cluster_head_id)
           .maybeSingle();
-
         if (mcHead?.organizational_unit_id) {
           updatePayload.organizational_unit_id = mcHead.organizational_unit_id;
         }
       }
-
       await supabaseAdmin.from('users').update(updatePayload).eq('id', newUser.id);
     }
 
     const tokens = await AuthController.issueTokens(newUser.id, newUser.phone, newUser.email);
 
+    // ✅ Pending messages reflect who will verify them
+    let message: string;
+    if (isChairman) {
+      message = 'Chairman account created successfully.';
+    } else if (isSabhasadh) {
+      message = 'Account created! Your registration is pending verification by your Group Leader.';
+    } else if (isLeaderAssistant) {
+      message = 'Account created! Your registration is pending verification by your Group Leader.';
+    } else if (isLeader) {
+      message = mini_cluster_head_id
+        ? 'Account created! Your registration is pending verification by your Mini Cluster Head.'
+        : 'Account created! Your registration is pending verification by your Mini Cluster Head once one is assigned.';
+    } else {
+      message = 'Account created! Your registration is pending verification.';
+    }
+
     res.status(201).json({
       success: true,
-      message: isChairman
-        ? 'Chairman account created successfully.'
-        : isSabhasadh
-          ? 'Welcome! Your account has been verified and you are now part of your vibhag.'
-          : isLeader
-            ? mini_cluster_head_id
-              ? 'Account created. Your registration is pending verification by your Mini Cluster Head.'
-              : 'Account created. Your registration is pending verification by an administrator.'
-            : 'Account created. Your registration is pending verification by your leader.',
+      message,
       data: {
         user_id: newUser.id,
         full_name: newUser.full_name,
@@ -529,8 +525,8 @@ export class AuthController {
         phone: newUser.phone,
         registration_type: newUser.registration_type,
         hierarchy_level: newUser.hierarchy_level,
-        is_verified: isChairman || isSabhasadh,
-        verification_status: isChairman || isSabhasadh ? 'approved' : 'pending',
+        is_verified: isChairman,
+        verification_status: isChairman ? 'approved' : 'pending',
         ...tokens,
       },
     });
@@ -538,6 +534,7 @@ export class AuthController {
     AuthController.handleError(error, res);
   }
 }
+
 
   // ─────────────────────────────────────────────────────────
 // POST /auth/invite-user
@@ -798,244 +795,252 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
    * Creates Supabase Auth + users record atomically.
    */
   static async activateAccount(req: Request, res: Response): Promise<void> {
-    let createdAuthUid: string | null = null;
+  let createdAuthUid: string | null = null;
 
-    try {
-      const {
-        invitation_token,
-        email,
-        password,
-        full_name,
-        phone,
-        dob,
-        gender,
-        address,
-        pin_hash,
-        encrypted_recovery_key,
-        recovery_key_salt,
-        aadhaar_url,
-        photo_url,
-        agreement_accepted,
-      } = req.body;
+  try {
+    const {
+      invitation_token,
+      email,
+      password,
+      full_name,
+      phone,
+      dob,
+      gender,
+      address,
+      pin_hash,
+      encrypted_recovery_key,
+      recovery_key_salt,
+      aadhaar_url,
+      photo_url,
+      agreement_accepted,
+    } = req.body;
 
-      // ── Required fields ──────────────────────────────────
-      const missing: string[] = [];
-      if (!invitation_token) missing.push('invitation_token');
-      if (!email) missing.push('email');
-      if (!password) missing.push('password');
-      if (!full_name) missing.push('full_name');
-      // if (!pin_hash) missing.push('pin_hash');
+    // Required fields
+    const missing: string[] = [];
+    if (!invitation_token) missing.push('invitation_token');
+    if (!email) missing.push('email');
+    if (!password) missing.push('password');
+    if (!full_name) missing.push('full_name');
+    if (!pin_hash) missing.push('pin_hash');
 
-      if (missing.length > 0) {
-        console.log('❌ Missing fields:', missing);  
-        res.status(400).json({
-          success: false,
-          message: `Missing required fields: ${missing.join(', ')}`,
-        });
-        return;
-      }
-
-      if (!agreement_accepted) {
-        res.status(400).json({
-          success: false,
-          message: 'You must accept the agreement to activate your account.',
-        });
-        return;
-      }
-
-      // Documents are now optional during initial activation (deferred upload flow)
-
-      const normalizedEmail = email.toLowerCase().trim();
-      const normalizedPhone = AuthController.normalizePhone(phone);
-
-      // ── Validate invitation token ─────────────────────────
-      const invitation = await InvitationService.validateToken(invitation_token);
-
-      if (invitation.target_email && invitation.target_email.toLowerCase() !== normalizedEmail) {
-        res.status(400).json({
-          success: false,
-          message:
-            'The email you provided does not match the invitation. Please use the email the invitation was sent to.',
-        });
-        return;
-      }
-
-      // ── Duplicate check ──────────────────────────────────
-      const { data: existingUser } = await supabase
-        .from('users')
-        .select('id')
-        .eq('email', normalizedEmail)
-        .is('deleted_at', null)
-        .maybeSingle();
-
-      if (existingUser) {
-        res.status(409).json({
-          success: false,
-          message: 'An account with this email already exists. Please login instead.',
-        });
-        return;
-      }
-
-      // ── Create Supabase Auth account ──────────────────────
-      const { data: authUser, error: authError } = await supabase.auth.admin.createUser({
-        email: normalizedEmail,
-        password,
-        email_confirm: true,
+    if (missing.length > 0) {
+      console.log('Missing fields', missing);
+      res.status(400).json({
+        success: false,
+        message: `Missing required fields: ${missing.join(', ')}`,
       });
-
-      if (authError || !authUser.user) {
-        const isDuplicate = authError?.message?.toLowerCase().includes('already');
-        res.status(isDuplicate ? 409 : 500).json({
-          success: false,
-          message: isDuplicate
-            ? 'An account with this email already exists in authentication. Please login instead.'
-            : `Failed to create authentication account: ${authError?.message ?? 'unknown'}`,
-        });
-        return;
-      }
-
-      createdAuthUid = authUser.user.id;
-
-      // ── Resolve / create organizational unit ─────────────
-      let organizationalUnitId: string | null = invitation.organizational_unit_id;
-      if (!organizationalUnitId && invitation.hierarchy_level >= 1) {
-        try {
-          organizationalUnitId = await OrgUnitService.findOrCreate(invitation.hierarchy_level, {
-            state: invitation.state ?? undefined,
-            division: invitation.division ?? undefined,
-            zone: invitation.zone ?? undefined,
-            cluster: invitation.cluster ?? undefined,
-            mini_cluster: invitation.mini_cluster ?? undefined,
-            district: invitation.district ?? undefined,
-          });
-        } catch (orgError: any) {
-          console.error('⚠️ Could not resolve org unit during activation:', orgError.message);
-        }
-      }
-
-      // ── Resolve vibhag for L0 non-leader roles ────────────
-      let vibhagId: string | null = null;
-      let leaderId: string | null = invitation.superior_id;
-
-      if (invitation.hierarchy_level === 0) {
-        if (invitation.village && invitation.district) {
-          const { data: vibhag } = await supabase
-            .from('vibhags')
-            .select('id, leader_id')
-            .eq('district', invitation.district)
-            .eq('vibhag_name', invitation.village)
-            .is('deleted_at', null)
-            .maybeSingle();
-
-          vibhagId = vibhag?.id ?? null;
-          leaderId = vibhag?.leader_id ?? invitation.superior_id;
-        }
-      }
-
-      // ── Build superior resolution fields from invitation ──
-      const invSuperiorResolution: string =
-        (invitation as any).superior_resolution_status ??
-        (invitation.superior_id ? 'resolved' : 'pending');
-      const invIntendedSuperiorLevel: number | null =
-        (invitation as any).intended_superior_level ?? null;
-
-      // ── Insert users record ──────────────────────────────
-      const { data: newUser, error: insertError } = await supabase
-        .from('users')
-        .insert({
-          auth_uid: createdAuthUid,
-          full_name: full_name ?? invitation.metadata?.full_name,
-          email: normalizedEmail,
-          phone: normalizedPhone ?? `NO_PHONE_${normalizedEmail}`,
-          registration_type: invitation.registration_type,
-          hierarchy_level: invitation.hierarchy_level,
-          state: invitation.state,
-          division: invitation.division,
-          zone: invitation.zone,
-          cluster: invitation.cluster,
-          mini_cluster: invitation.mini_cluster,
-          district: invitation.district,
-          village: invitation.village,
-          address: address ?? null,
-          dob: dob ?? null,
-          gender: gender ?? null,
-          aadhaar_url: aadhaar_url ?? null,
-          photo_url: photo_url ?? null,
-          pin_hash: pin_hash ?? null,
-          encrypted_recovery_key: encrypted_recovery_key ?? null,
-          recovery_key_salt: recovery_key_salt ?? null,
-          agreement_accepted: true,
-          agreement_accepted_at: new Date().toISOString(),
-          organizational_unit_id: organizationalUnitId,
-          vibhag_id: vibhagId,
-          leader_id: leaderId,
-          superior_id: invitation.superior_id,
-          superior_resolution_status: invSuperiorResolution,
-          intended_superior_level: invIntendedSuperiorLevel,
-          is_active: true,
-          is_verified: false,
-          verification_status: 'pending',
-        })
-        .select('id, email, phone, full_name, registration_type, hierarchy_level')
-        .single();
-
-      if (insertError || !newUser) {
-        await supabase.auth.admin.deleteUser(createdAuthUid!);
-        res.status(500).json({
-          success: false,
-          message: `Failed to create user profile: ${insertError?.message ?? 'unknown'}`,
-        });
-        return;
-      }
-
-      // ── Mark invitation as accepted ───────────────────────
-      await InvitationService.markAccepted(invitation.id);
-
-      // ── Auto-resolve pending users waiting on this new user ──
-      // When a new L1/L2/etc. user activates, check if anyone at level-1
-      // was waiting for a superior at this level in this org unit.
-      if (organizationalUnitId && invitation.hierarchy_level >= 1) {
-        try {
-          console.log('📥 activate-account body:', JSON.stringify(req.body, null, 2));
-          await supabase.rpc('resolve_pending_superiors', {
-            p_new_user_id: newUser.id,
-            p_hierarchy_level: invitation.hierarchy_level,
-            p_organizational_unit_id: organizationalUnitId,
-          });
-        } catch (rpcErr: any) {
-          // Non-fatal — log and continue
-          console.warn('⚠️ resolve_pending_superiors failed (non-fatal):', rpcErr.message);
-        }
-      }
-
-      // ── Issue tokens ─────────────────────────────────────
-      const tokens = await AuthController.issueTokens(newUser.id, newUser.phone, newUser.email);
-
-      res.status(201).json({
-        success: true,
-        message:
-          'Account activated successfully. Your registration is pending verification by your superior.',
-        data: {
-          user_id: newUser.id,
-          full_name: newUser.full_name,
-          email: newUser.email,
-          phone: newUser.phone,
-          registration_type: newUser.registration_type,
-          hierarchy_level: newUser.hierarchy_level,
-          ...tokens,
-        },
-      });
-    } catch (error: any) {
-      if (createdAuthUid) {
-        try {
-          await supabase.auth.admin.deleteUser(createdAuthUid);
-        } catch {
-          /* best-effort */
-        }
-      }
-      AuthController.handleError(error, res);
+      return;
     }
+
+    if (!agreement_accepted) {
+      res.status(400).json({
+        success: false,
+        message: 'You must accept the agreement to activate your account.',
+      });
+      return;
+    }
+
+    // Documents are now optional during initial activation — deferred upload flow
+    const normalizedEmail = email.toLowerCase().trim();
+    const normalizedPhone = AuthController.normalizePhone(phone);
+
+    // Validate invitation token
+    const invitation = await InvitationService.validateToken(invitation_token);
+
+    if (invitation.target_email && invitation.target_email.toLowerCase() !== normalizedEmail) {
+      res.status(400).json({
+        success: false,
+        message:
+          'The email you provided does not match the invitation. Please use the email the invitation was sent to.',
+      });
+      return;
+    }
+
+    // Duplicate check
+    const { data: existingUser } = await supabase
+      .from('users')
+      .select('id')
+      .eq('email', normalizedEmail)
+      .is('deleted_at', null)
+      .maybeSingle();
+
+    if (existingUser) {
+      res.status(409).json({
+        success: false,
+        message: 'An account with this email already exists. Please login instead.',
+      });
+      return;
+    }
+
+    // Create Supabase Auth account
+    const { data: authUser, error: authError } = await supabase.auth.admin.createUser({
+      email: normalizedEmail,
+      password,
+      email_confirm: true,
+    });
+
+    if (authError || !authUser.user) {
+      const isDuplicate = authError?.message?.toLowerCase().includes('already');
+      res.status(isDuplicate ? 409 : 500).json({
+        success: false,
+        message: isDuplicate
+          ? 'An account with this email already exists in authentication. Please login instead.'
+          : `Failed to create authentication account: ${authError?.message ?? 'unknown'}`,
+      });
+      return;
+    }
+
+    createdAuthUid = authUser.user.id;
+
+    // Resolve / create organizational unit
+    let organizationalUnitId: string | null = invitation.organizational_unit_id;
+    if (!organizationalUnitId && invitation.hierarchy_level >= 1) {
+      try {
+        organizationalUnitId = await OrgUnitService.findOrCreate(invitation.hierarchy_level, {
+          state: invitation.state ?? undefined,
+          division: invitation.division ?? undefined,
+          zone: invitation.zone ?? undefined,
+          cluster: invitation.cluster ?? undefined,
+          mini_cluster: invitation.mini_cluster ?? undefined,
+          district: invitation.district ?? undefined,
+        });
+      } catch (orgError: any) {
+        console.error('Could not resolve org unit during activation:', orgError.message);
+      }
+    }
+
+    // Resolve vibhag for L0 non-leader roles
+    let vibhagId: string | null = null;
+    let leaderId: string | null = invitation.superior_id;
+
+    if (invitation.hierarchy_level === 0) {
+      if (invitation.village && invitation.district) {
+        const { data: vibhag } = await supabase
+          .from('vibhags')
+          .select('id, leader_id')
+          .eq('district', invitation.district)
+          .eq('vibhag_name', invitation.village)
+          .is('deleted_at', null)
+          .maybeSingle();
+
+        vibhagId = vibhag?.id ?? null;
+        leaderId = vibhag?.leader_id ?? invitation.superior_id;
+      }
+    }
+
+    // Build superior resolution fields from invitation
+    const invSuperiorResolution: string =
+      (invitation as any).superior_resolution_status ??
+      (invitation.superior_id ? 'resolved' : 'pending');
+    const invIntendedSuperiorLevel: number | null =
+      (invitation as any).intended_superior_level ?? null;
+
+    // ✅ invited_by = the admin/superior who created the invitation via AddUserPage
+    // This is who "verified" them by adding them to the system
+    const invitedBy: string | null = (invitation as any).invited_by ?? null;
+
+    // Insert users record
+    const { data: newUser, error: insertError } = await supabase
+      .from('users')
+      .insert({
+        auth_uid: createdAuthUid,
+        full_name: full_name ?? invitation.metadata?.full_name,
+        email: normalizedEmail,
+        phone: normalizedPhone ?? `NO_PHONE_${normalizedEmail}`,
+        registration_type: invitation.registration_type,
+        hierarchy_level: invitation.hierarchy_level,
+        state: invitation.state,
+        division: invitation.division,
+        zone: invitation.zone,
+        cluster: invitation.cluster,
+        mini_cluster: invitation.mini_cluster,
+        district: invitation.district,
+        village: invitation.village,
+        address: address ?? null,
+        dob: dob ?? null,
+        gender: gender ?? null,
+        aadhaar_url: aadhaar_url ?? null,
+        photo_url: photo_url ?? null,
+        pin_hash: pin_hash ?? null,
+        encrypted_recovery_key: encrypted_recovery_key ?? null,
+        recovery_key_salt: recovery_key_salt ?? null,
+        agreement_accepted: true,
+        agreement_accepted_at: new Date().toISOString(),
+        organizational_unit_id: organizationalUnitId,
+        vibhag_id: vibhagId,
+        leader_id: leaderId,
+        superior_id: invitation.superior_id,
+        superior_resolution_status: invSuperiorResolution,
+        intended_superior_level: invIntendedSuperiorLevel,
+        is_active: true,
+        // ✅ All invited users are auto-verified — the admin who added them via
+        // AddUserPage is implicitly approving them by creating the invitation.
+        // verified_by = invited_by (the admin who created the invitation)
+        is_verified: true,
+        verification_status: 'approved',
+        verified_by: invitedBy,
+        verified_at: new Date().toISOString(),
+      })
+      .select('id, email, phone, full_name, registration_type, hierarchy_level')
+      .single();
+
+    if (insertError || !newUser) {
+      await supabase.auth.admin.deleteUser(createdAuthUid!);
+      res.status(500).json({
+        success: false,
+        message: `Failed to create user profile: ${insertError?.message ?? 'unknown'}`,
+      });
+      return;
+    }
+
+    // Mark invitation as accepted
+    await InvitationService.markAccepted(invitation.id);
+
+    // Auto-resolve pending users waiting on this new user
+    if (organizationalUnitId && invitation.hierarchy_level >= 1) {
+      try {
+        console.log('activate-account body', JSON.stringify(req.body, null, 2));
+        await supabase.rpc('resolve_pending_superiors', {
+          p_new_user_id: newUser.id,
+          p_hierarchy_level: invitation.hierarchy_level,
+          p_organizational_unit_id: organizationalUnitId,
+        });
+      } catch (rpcErr: any) {
+        // Non-fatal — log and continue
+        console.warn('resolve_pending_superiors failed (non-fatal):', rpcErr.message);
+      }
+    }
+
+    // Issue tokens
+    const tokens = await AuthController.issueTokens(newUser.id, newUser.phone, newUser.email);
+
+    res.status(201).json({
+      success: true,
+      message: 'Account activated successfully. You can now access the app.',
+      data: {
+        user_id: newUser.id,
+        full_name: newUser.full_name,
+        email: newUser.email,
+        phone: newUser.phone,
+        registration_type: newUser.registration_type,
+        hierarchy_level: newUser.hierarchy_level,
+        is_verified: true,
+        verification_status: 'approved',
+        ...tokens,
+      },
+    });
+  } catch (error: any) {
+    if (createdAuthUid) {
+      try {
+        await supabase.auth.admin.deleteUser(createdAuthUid);
+      } catch {
+        /* best-effort */
+      }
+    }
+    AuthController.handleError(error, res);
   }
+}
+
 
   // GET /auth/invitation-info?token=TOKEN
 // Public route — returns safe invitation metadata for the "Activate Account" sheet

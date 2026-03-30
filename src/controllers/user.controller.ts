@@ -195,6 +195,82 @@ export class UserController {
     }
   }
 
+// PATCH /api/v1/user/resubmit-verification
+static resubmitVerification = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const authReq = req as AuthRequest;
+
+    if (!authReq.user) {
+      ApiResponse.error(res, 'Unauthorized', 401);
+      return;
+    }
+
+    const userId = authReq.user.userId;
+
+    // Only allow resubmission if currently rejected
+    const { data: currentUser, error: fetchError } = await supabase
+      .from('users')
+      .select('verification_status')
+      .eq('id', userId)
+      .single();
+
+    if (fetchError || !currentUser) {
+      ApiResponse.error(res, 'User not found', 404);
+      return;
+    }
+
+    if (currentUser.verification_status !== 'rejected') {
+      ApiResponse.error(
+        res,
+        `Cannot resubmit. Current status is '${currentUser.verification_status}'. Only rejected accounts can resubmit.`,
+        400
+      );
+      return;
+    }
+
+    const {
+      full_name, phone, address, dob, gender,
+      aadhaar_url, pan_url, photo_url,
+    } = req.body;
+
+    const updateData: Record<string, any> = {
+      verification_status: 'pending',    // ← reset rejected → pending
+      verification_notes: null,          // ← clear old rejection reason (stored here)
+      is_verified: false,                // ← ensure not verified
+      verified_by: null,                 // ← clear previous verifier
+      verified_at: null,                 // ← clear previous verify timestamp
+      updated_at: new Date().toISOString(),
+    };
+
+    if (full_name)   updateData.full_name   = full_name;
+    if (phone)       updateData.phone       = phone;
+    if (address)     updateData.address     = address;
+    if (dob)         updateData.dob         = dob;
+    if (gender)      updateData.gender      = gender;
+    if (aadhaar_url) updateData.aadhaar_url = aadhaar_url;
+    if (pan_url)     updateData.pan_url     = pan_url;
+    if (photo_url)   updateData.photo_url   = photo_url;
+
+    const { data: updatedUser, error: updateError } = await supabaseAdmin
+      .from('users')
+      .update(updateData)
+      .eq('id', userId)
+      .select()
+      .single();
+
+    if (updateError) {
+      console.error('resubmitVerification DB error:', updateError);
+      ApiResponse.error(res, updateError.message, 500);
+      return;
+    }
+
+    ApiResponse.success(res, updatedUser, 'Verification resubmitted successfully. Pending review.');
+  } catch (error: any) {
+    console.error('resubmitVerification error:', error);
+    ApiResponse.error(res, error.message, 500);
+  }
+};
+  
   // ========================================
   // PROFILE ROUTES
   // ========================================

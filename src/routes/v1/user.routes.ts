@@ -67,6 +67,22 @@ router.post(
   UserController.changePin
 );
 
+// ✅ NEW: Resubmit verification after rejection — resets status to 'pending'
+router.patch(
+  '/resubmit-verification',
+  ValidatorMiddleware.validate([
+    body('full_name').optional().isString().trim(),
+    body('phone').optional().isString().trim(),
+    body('address').optional().isString().trim(),
+    body('dob').optional().isISO8601().withMessage('Invalid date format'),
+    body('gender').optional().isIn(['male', 'female', 'other']),
+    body('aadhaar_url').optional().isString().trim(),
+    body('pan_url').optional().isString().trim(),
+    body('photo_url').optional().isString().trim(),
+  ]),
+  UserController.resubmitVerification   // ← add this method (see below)
+);
+
 router.delete('/profile', UserController.deleteAccount);
 
 // ========================================
