@@ -144,13 +144,14 @@ export class HierarchyController {
   }
 
   // GET /api/v1/hierarchy/units
-  // Returns organizational units, optionally filtered by level and parentId
+  // Returns organizational units, optionally filtered by level, parentId, and district
   static async getUnits(req: Request, res: Response): Promise<void> {
     try {
       const level = parseInt(req.query.level as string, 10);
       const parentId = req.query.parentId as string;
+      const district = req.query.district as string;
 
-      console.log(`🏢 Fetching organizational units (Level: ${isNaN(level) ? 'all' : level}, Parent: ${parentId || 'none'})`);
+      console.log(`🏢 Fetching organizational units (Level: ${isNaN(level) ? 'all' : level}, Parent: ${parentId || 'none'}, District: ${district || 'any'})`);
 
       let query = supabase
         .from('organizational_units')
@@ -164,6 +165,10 @@ export class HierarchyController {
 
       if (parentId) {
         query = query.eq('parent_id', parentId);
+      }
+
+      if (district) {
+        query = query.ilike('district', district);
       }
 
       const { data: units, error } = await query;

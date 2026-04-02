@@ -821,7 +821,6 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
     if (!email) missing.push('email');
     if (!password) missing.push('password');
     if (!full_name) missing.push('full_name');
-    if (!pin_hash) missing.push('pin_hash');
 
     if (missing.length > 0) {
       console.log('Missing fields', missing);
