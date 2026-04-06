@@ -101,6 +101,97 @@ export class VibhagController {
     }
   }
 
+  // Get all Bhags (Vibhags) under a Mini Cluster with statistics
+  static async getBhagsUnderMiniCluster(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as any;
+      const mHeadId = authReq.user.userId;
+
+      // 1. Get Mini Cluster Head's unit info
+      const { data: mHead, error: mHeadError } = await supabaseAdmin
+        .from('users')
+        .select('id, organizational_unit_id, vibhag_id, registration_type')
+        .eq('id', mHeadId)
+        .single();
+
+      if (mHeadError || !mHead) {
+        res.status(404).json({ success: false, error: 'Mini Cluster Head not found' });
+        return;
+      }
+
+      // Determine the Mini Cluster ID to use (could be organizational_unit_id or vibhag_id depending on setup)
+      const miniClusterId = mHead.organizational_unit_id || mHead.vibhag_id;
+
+      if (!miniClusterId) {
+        res.status(400).json({ success: false, error: 'Mini Cluster Head is not assigned to any Mini Cluster' });
+        return;
+      }
+
+      // 2. Fetch all Bhags (Units) under this Mini Cluster
+      const { data: bhags, error: bhagsError } = await supabaseAdmin
+        .from('organizational_units')
+        .select('id, unit_name, total_members, verification_status, head_user_id')
+        .eq('parent_id', miniClusterId)
+        .eq('unit_type', 'vibhag')
+        .is('deleted_at', null);
+
+      if (bhagsError) {
+        res.status(500).json({ success: false, error: bhagsError.message });
+        return;
+      }
+
+      // 3. For each Bhag, fetch Leader info and pending counts
+      const bhagsWithStats = await Promise.all(
+        (bhags || []).map(async (bhag) => {
+          // Fetch leader details
+          let leader = null;
+          if (bhag.head_user_id) {
+            const { data: leaderData } = await supabaseAdmin
+              .from('users')
+              .select('id, full_name, phone, photo_url')
+              .eq('id', bhag.head_user_id)
+              .single();
+            leader = leaderData;
+          }
+
+          // Fetch pending/verified counts for Leaders specifically
+          // Query users table where vibhag_id = bhag.id and registration_type = 'leader'
+          const { data: leaderStats } = await supabaseAdmin
+            .from('users')
+            .select('verification_status')
+            .eq('vibhag_id', bhag.id)
+            .eq('registration_type', 'leader')
+            .is('deleted_at', null);
+
+          const pendingLeaders = (leaderStats || []).filter(u => u.verification_status === 'pending').length;
+          const verifiedLeaders = (leaderStats || []).filter(u => u.verification_status === 'approved' || u.verification_status === 'verified').length;
+
+          return {
+            id: bhag.id,
+            name: bhag.unit_name,
+            total_members: bhag.total_members || 0,
+            pending_leaders: pendingLeaders,
+            verified_leaders: verifiedLeaders,
+            leader: leader ? {
+              id: leader.id,
+              full_name: leader.full_name,
+              phone: leader.phone,
+              photo_url: leader.photo_url
+            } : null
+          };
+        })
+      );
+
+      res.status(200).json({
+        success: true,
+        data: bhagsWithStats
+      });
+    } catch (error: any) {
+      console.error('❌ Get Bhags under Mini Cluster error:', error);
+      res.status(500).json({ success: false, error: error.message || 'Internal server error' });
+    }
+  }
+
   // Get Vibhag details by ID
   static async getVibhagById(req: Request, res: Response): Promise<void> {
     try {

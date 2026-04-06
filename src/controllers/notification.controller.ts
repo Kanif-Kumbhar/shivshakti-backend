@@ -1,7 +1,7 @@
 import { Request, Response } from 'express';
 import admin from '../config/firebase.config';
 import { logger } from '../utils/logger.util';
-import supabase from '../config/supabase.config';
+import { supabase, supabaseAdmin } from '../config/supabase.config';
 
 export class NotificationController {
   
@@ -70,6 +70,56 @@ export class NotificationController {
       });
     } catch (error: any) {
       logger.error('Error sending notification:', error);
+      res.status(500).json({ success: false, message: error.message });
+    }
+  }
+
+  // Get notifications for a specific user
+  static async getUserNotifications(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as any;
+      const userId = authReq.user.userId;
+
+      const { data, error } = await supabaseAdmin
+        .from('user_notifications')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .limit(50);
+
+      if (error) throw error;
+
+      res.status(200).json({
+        success: true,
+        data: data || []
+      });
+    } catch (error: any) {
+      logger.error('❌ Get user notifications error:', error);
+      res.status(500).json({ success: false, message: error.message });
+    }
+  }
+
+  // Mark notification as read
+  static async markAsRead(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const authReq = req as any;
+      const userId = authReq.user.userId;
+
+      const { error } = await supabaseAdmin
+        .from('user_notifications')
+        .update({ is_read: true })
+        .eq('id', id)
+        .eq('user_id', userId);
+
+      if (error) throw error;
+
+      res.status(200).json({
+        success: true,
+        message: 'Notification marked as read'
+      });
+    } catch (error: any) {
+      logger.error('❌ Mark notification as read error:', error);
       res.status(500).json({ success: false, message: error.message });
     }
   }

@@ -73,7 +73,10 @@ export class AuthMiddleware {
         const userRole = user.registration_type?.toLowerCase();
         const normalizedAllowedRoles = allowedRoles.map((role) => role.toLowerCase());
 
+        console.log(`[AuthMiddleware] User: ${authReq.user.userId}, Role: ${userRole}, Allowed: ${normalizedAllowedRoles.join(', ')}`);
+
         if (!normalizedAllowedRoles.includes(userRole)) {
+          console.warn(`[AuthMiddleware] Access Denied: User role '${userRole}' not in [${normalizedAllowedRoles.join(', ')}]`);
           ApiResponse.error(
             res,
             `Access denied. This endpoint requires: ${allowedRoles.join(' or ')} role`,

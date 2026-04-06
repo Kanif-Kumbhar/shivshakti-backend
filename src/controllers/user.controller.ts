@@ -113,6 +113,29 @@ export class UserController {
   };
 }
 
+  static async transformUserWithStats(user: any, requesterType: string): Promise<any> {
+    const transformed = await UserController.transformUserWithSignedUrls(user);
+
+    // If requester is MHead and target is a leader, add sabhasadh count
+    if (
+      requesterType === 'miniClusterHead' &&
+      (user.registration_type === 'leader' || user.registration_type === 'groupLeaderAssistant')
+    ) {
+      const { count } = await supabaseAdmin
+        .from('users')
+        .select('id', { count: 'exact', head: true })
+        .eq('leader_id', user.id)
+        .is('deleted_at', null);
+
+      return {
+        ...transformed,
+        sabhasadh_count: count || 0,
+      };
+    }
+
+    return transformed;
+  }
+
   static async updateDocuments(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -1034,25 +1057,23 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       const limit = parseInt(req.query.limit as string) || 50;
       const offset = (page - 1) * limit;
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type')
+        .select('district, village, registration_type, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized access to verification', 403);
         return;
       }
 
-      const {
-        data: members,
-        error,
-        count,
-      } = await supabase
+      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      let query = supabase
         .from('users')
         .select(
           `
@@ -1066,23 +1087,45 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           aadhaar_url,
           pan_url,
           created_at,
-          account_status
+          account_status,
+          vibhag_id
         `,
           { count: 'exact' }
         )
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
         .eq('verification_status', 'pending')
         .eq('is_verified', false)
-        .is('deleted_at', null)
+        .is('deleted_at', null);
+
+      // Jurisdiction and User Type logic
+      if (requester.registration_type === 'miniClusterHead') {
+        if (!requester.vibhag_id || requester.vibhag_id === 'null') {
+          ApiResponse.error(res, 'Mini Cluster Head must be assigned to a vibhag to view pending members', 400);
+          return;
+        }
+        // MHead sees leaders in their vibhag
+        query = query
+          .eq('registration_type', requestedUserType)
+          .eq('vibhag_id', requester.vibhag_id);
+      } else {
+        // Leaders see sabhasadh in their district/village
+        query = query
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+
+      const {
+        data: members,
+        error,
+        count,
+      } = await query
         .order('created_at', { ascending: true })
         .range(offset, offset + limit - 1);
 
       if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithStats(member, requester.registration_type))
       );
 
       ApiResponse.success(
@@ -1123,33 +1166,42 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('registration_type, district, village, full_name')
+        .select('registration_type, district, village, full_name, vibhag_id')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'miniClusterHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can approve members', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized to approve members', 403);
         return;
       }
 
-      const { data: member, error: memberError } = await supabase
+      let memberQuery = supabase
         .from('users')
         .select('*')
         .eq('id', memberIdToApprove)
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
         .eq('verification_status', 'pending')
-        .is('deleted_at', null)
-        .single();
+        .is('deleted_at', null);
+
+      if (requester.registration_type === 'miniClusterHead') {
+        memberQuery = memberQuery
+          .eq('registration_type', 'leader')
+          .eq('vibhag_id', requester.vibhag_id);
+      } else {
+        memberQuery = memberQuery
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+
+      const { data: member, error: memberError } = await memberQuery.single();
 
       if (memberError || !member) {
-        ApiResponse.error(res, 'Member not found or not eligible for verification', 404);
+        ApiResponse.error(res, 'Member not found or not in your jurisdiction for verification', 404);
         return;
       }
 
@@ -1160,7 +1212,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           verification_status: 'approved',
           verified_by: leaderId,
           verified_at: new Date().toISOString(),
-          verification_notes: `Approved by Leader: ${leader.full_name}`,
+          verification_notes: `Approved by ${requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', memberIdToApprove)
@@ -1216,32 +1268,41 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('registration_type, district, village, full_name')
+        .select('registration_type, district, village, full_name, vibhag_id')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'miniClusterHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can reject members', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized to reject members', 403);
         return;
       }
 
-      const { data: member, error: memberError } = await supabase
+      let memberQuery = supabase
         .from('users')
         .select('*')
         .eq('id', memberIdToReject)
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
-        .is('deleted_at', null)
-        .single();
+        .is('deleted_at', null);
+
+      if (requester.registration_type === 'miniClusterHead') {
+        memberQuery = memberQuery
+          .eq('registration_type', 'leader')
+          .eq('vibhag_id', requester.vibhag_id);
+      } else {
+        memberQuery = memberQuery
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+
+      const { data: member, error: memberError } = await memberQuery.single();
 
       if (memberError || !member) {
-        ApiResponse.error(res, 'Member not found or not eligible', 404);
+        ApiResponse.error(res, 'Member not found or not in your jurisdiction', 404);
         return;
       }
 
@@ -1252,7 +1313,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           verification_status: 'rejected',
           verified_by: leaderId,
           verified_at: new Date().toISOString(),
-          verification_notes: `Rejected by Leader: ${leader.full_name}\nReason: ${rejectionReasonText.trim()}`,
+          verification_notes: `Rejected by ${requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}\nReason: ${rejectionReasonText.trim()}`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', memberIdToReject)
@@ -1383,45 +1444,44 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       const leaderId = authReq.user.userId;
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type')
+        .select('district, village, registration_type, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead'])
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders or Assistants can access statistics', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized access to statistics', 403);
         return;
       }
 
-      const { count: pending } = await supabase
+      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      let baseQuery = supabase
         .from('users')
         .select('*', { count: 'exact', head: true })
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
-        .eq('verification_status', 'pending')
         .is('deleted_at', null);
 
-      const { count: approved } = await supabase
-        .from('users')
-        .select('*', { count: 'exact', head: true })
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
-        .eq('verification_status', 'approved')
-        .is('deleted_at', null);
+      if (requester.registration_type === 'miniClusterHead') {
+        if (!requester.vibhag_id || requester.vibhag_id === 'null') {
+          ApiResponse.error(res, 'Mini Cluster Head must be assigned to a vibhag to view statistics', 400);
+          return;
+        }
+        baseQuery = baseQuery
+          .eq('registration_type', requestedUserType)
+          .eq('vibhag_id', requester.vibhag_id);
+      } else {
+        baseQuery = baseQuery
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
 
-      const { count: rejected } = await supabase
-        .from('users')
-        .select('*', { count: 'exact', head: true })
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
-        .eq('verification_status', 'rejected')
-        .is('deleted_at', null);
+      const { count: pending } = await baseQuery.eq('verification_status', 'pending');
+      const { count: approved } = await baseQuery.eq('verification_status', 'approved');
+      const { count: rejected } = await baseQuery.eq('verification_status', 'rejected');
 
       ApiResponse.success(
         res,
@@ -1430,8 +1490,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           approved: approved || 0,
           rejected: rejected || 0,
           total: (pending || 0) + (approved || 0) + (rejected || 0),
-          district: leader.district,
-          village: leader.village,
+          jurisdiction: requester.registration_type === 'miniClusterHead' ? { vibhag_id: requester.vibhag_id } : { district: requester.district, village: requester.village },
         },
         'Statistics fetched successfully'
       );
@@ -1455,25 +1514,23 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       const limit = parseInt(req.query.limit as string) || 50;
       const offset = (page - 1) * limit;
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village')
+        .select('district, village, registration_type, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized access to verification', 403);
         return;
       }
 
-      const {
-        data: members,
-        error,
-        count,
-      } = await supabase
+      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      let query = supabase
         .from('users')
         .select(
           `
@@ -1486,23 +1543,41 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           photo_url,
           verified_at,
           verified_by,
-          account_status
+          account_status,
+          vibhag_id
         `,
           { count: 'exact' }
         )
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
         .eq('verification_status', 'approved')
         .eq('is_verified', true)
-        .is('deleted_at', null)
+        .is('deleted_at', null);
+
+      if (requester.registration_type === 'miniClusterHead') {
+        if (!requester.vibhag_id || requester.vibhag_id === 'null') {
+          ApiResponse.error(res, 'Mini Cluster Head must be assigned to a vibhag to view verified members', 400);
+          return;
+        }
+        query = query
+          .eq('registration_type', requestedUserType)
+          .eq('vibhag_id', requester.vibhag_id);
+      } else {
+        query = query
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+      const {
+        data: members,
+        error,
+        count,
+      } = await query
         .order('verified_at', { ascending: false })
         .range(offset, offset + limit - 1);
 
       if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithStats(member, requester.registration_type))
       );
 
       ApiResponse.success(
@@ -1536,33 +1611,47 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       const leaderId = authReq.user.userId;
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type')
+        .select('district, village, registration_type, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead'])
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized access to rejected members', 403);
         return;
       }
 
-      const { data: members, error } = await supabase
+      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      let query = supabase
         .from('users')
         .select('*')
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
         .eq('verification_status', 'rejected')
-        .is('deleted_at', null)
-        .order('verified_at', { ascending: false });
+        .is('deleted_at', null);
+
+      if (requester.registration_type === 'miniClusterHead') {
+        if (!requester.vibhag_id || requester.vibhag_id === 'null') {
+          ApiResponse.error(res, 'Mini Cluster Head must be assigned to a vibhag to view rejected members', 400);
+          return;
+        }
+        query = query
+          .eq('registration_type', requestedUserType)
+          .eq('vibhag_id', requester.vibhag_id);
+      } else {
+        query = query
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+      const { data: members, error } = await query.order('verified_at', { ascending: false });
 
       if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithStats(member, requester.registration_type))
       );
 
       ApiResponse.success(

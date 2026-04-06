@@ -110,31 +110,31 @@ router.get('/sabhasadh-stats', AuthMiddleware.requireRole('sabhasadh'), UserCont
 
 router.get(
   '/verification/pending',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getPendingMembers
 );
 
 router.get(
   '/verification/stats',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getVerificationStats
 );
 
 router.get(
   '/verification/approved',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getVerifiedMembers
 );
 
 router.get(
   '/verification/rejected',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getRejectedMembers
 );
 
 router.post(
   '/verification/approve',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'miniClusterHead'),
   ValidatorMiddleware.validate([
     body('member_id').optional().isString().notEmpty(),
     body('memberId').optional().isString().notEmpty(),
@@ -144,7 +144,7 @@ router.post(
 
 router.post(
   '/verification/reject',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'miniClusterHead'),
   ValidatorMiddleware.validate([
     body('member_id').optional().isString().notEmpty(),
     body('memberId').optional().isString().notEmpty(),
