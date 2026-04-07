@@ -116,6 +116,19 @@ export class UserController {
   static async transformUserWithStats(user: any, requesterType: string): Promise<any> {
     const transformed = await UserController.transformUserWithSignedUrls(user);
 
+    // Flatten vibhag name if joined
+    if (user.vibhags) {
+       transformed.vibhag_name = user.vibhags.vibhag_name;
+       transformed.vibhagName = user.vibhags.vibhag_name;
+       transformed.unit_name = user.vibhags.vibhag_name;
+    }
+
+    // Fallback to mini_cluster for unit name if vibhag is missing
+    if (!transformed.unit_name && user.mini_cluster) {
+      transformed.unit_name = user.mini_cluster;
+      transformed.unitName = user.mini_cluster;
+    }
+
     // If requester is MHead and target is a leader, add sabhasadh count
     if (
       requesterType === 'miniClusterHead' &&
@@ -1059,9 +1072,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type, vibhag_id')
+        .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -1083,12 +1096,18 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           registration_type,
           district,
           village,
+          email,
+          dob,
+          gender,
+          address,
+          mini_cluster,
           photo_url,
           aadhaar_url,
           pan_url,
           created_at,
           account_status,
-          vibhag_id
+          vibhag_id,
+          vibhags!users_vibhag_id_fkey(vibhag_name)
         `,
           { count: 'exact' }
         )
@@ -1097,15 +1116,20 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .is('deleted_at', null);
 
       // Jurisdiction and User Type logic
-      if (requester.registration_type === 'miniClusterHead') {
-        if (!requester.vibhag_id || requester.vibhag_id === 'null') {
-          ApiResponse.error(res, 'Mini Cluster Head must be assigned to a vibhag to view pending members', 400);
-          return;
+      if (requester.registration_type === 'founderChairman') {
+        // Chairman sees everything, no specific jurisdiction filter
+        query = query.eq('registration_type', requestedUserType);
+      } else if (requester.registration_type === 'miniClusterHead') {
+        // MCH sees leaders in their mini cluster or assigned to them
+        query = query.eq('registration_type', requestedUserType);
+        
+        if (requester.vibhag_id && requester.vibhag_id !== 'null') {
+          query = query.or(`vibhag_id.eq.${requester.vibhag_id},superior_id.eq.${requester.id}`);
+        } else if (requester.district && requester.mini_cluster) {
+          query = query.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
+        } else {
+          query = query.eq('superior_id', requester.id);
         }
-        // MHead sees leaders in their vibhag
-        query = query
-          .eq('registration_type', requestedUserType)
-          .eq('vibhag_id', requester.vibhag_id);
       } else {
         // Leaders see sabhasadh in their district/village
         query = query
@@ -1168,7 +1192,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('registration_type, district, village, full_name, vibhag_id')
+        .select('id, registration_type, district, village, full_name, vibhag_id, mini_cluster')
         .eq('id', leaderId)
         .in('registration_type', ['leader', 'miniClusterHead'])
         .eq('is_active', true)
@@ -1188,9 +1212,15 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .is('deleted_at', null);
 
       if (requester.registration_type === 'miniClusterHead') {
-        memberQuery = memberQuery
-          .eq('registration_type', 'leader')
-          .eq('vibhag_id', requester.vibhag_id);
+        memberQuery = memberQuery.eq('registration_type', 'leader');
+
+        if (requester.vibhag_id && requester.vibhag_id !== 'null') {
+          memberQuery = memberQuery.or(`vibhag_id.eq.${requester.vibhag_id},superior_id.eq.${requester.id}`);
+        } else if (requester.district && requester.mini_cluster) {
+          memberQuery = memberQuery.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
+        } else {
+          memberQuery = memberQuery.eq('superior_id', requester.id);
+        }
       } else {
         memberQuery = memberQuery
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -1270,7 +1300,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('registration_type, district, village, full_name, vibhag_id')
+        .select('id, registration_type, district, village, full_name, vibhag_id, mini_cluster')
         .eq('id', leaderId)
         .in('registration_type', ['leader', 'miniClusterHead'])
         .eq('is_active', true)
@@ -1286,12 +1316,19 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('*')
         .eq('id', memberIdToReject)
+        .eq('verification_status', 'pending')
         .is('deleted_at', null);
 
       if (requester.registration_type === 'miniClusterHead') {
-        memberQuery = memberQuery
-          .eq('registration_type', 'leader')
-          .eq('vibhag_id', requester.vibhag_id);
+        memberQuery = memberQuery.eq('registration_type', 'leader');
+
+        if (requester.vibhag_id && requester.vibhag_id !== 'null') {
+          memberQuery = memberQuery.or(`vibhag_id.eq.${requester.vibhag_id},superior_id.eq.${requester.id}`);
+        } else if (requester.district && requester.mini_cluster) {
+          memberQuery = memberQuery.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
+        } else {
+          memberQuery = memberQuery.eq('superior_id', requester.id);
+        }
       } else {
         memberQuery = memberQuery
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -1446,9 +1483,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type, vibhag_id')
+        .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
         .is('deleted_at', null)
         .single();
 
@@ -1464,14 +1501,14 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .select('*', { count: 'exact', head: true })
         .is('deleted_at', null);
 
-      if (requester.registration_type === 'miniClusterHead') {
-        if (!requester.vibhag_id || requester.vibhag_id === 'null') {
-          ApiResponse.error(res, 'Mini Cluster Head must be assigned to a vibhag to view statistics', 400);
-          return;
-        }
-        baseQuery = baseQuery
-          .eq('registration_type', requestedUserType)
-          .eq('vibhag_id', requester.vibhag_id);
+      if (requester.registration_type === 'founderChairman') {
+        baseQuery = baseQuery.eq('registration_type', requestedUserType);
+      } else if (requester.registration_type === 'miniClusterHead') {
+        // MCH sees leaders in their district or assigned to them explicitly
+        baseQuery = baseQuery.eq('registration_type', requestedUserType);
+        const filterStr = `superior_id.eq.${requester.id},district.eq.${requester.district}`;
+        console.log(`[DEBUG] getVerificationStats - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
+        baseQuery = baseQuery.or(filterStr);
       } else {
         baseQuery = baseQuery
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -1516,9 +1553,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type, vibhag_id')
+        .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -1540,11 +1577,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           registration_type,
           district,
           village,
+          email,
+          dob,
+          gender,
+          address,
+          mini_cluster,
           photo_url,
           verified_at,
           verified_by,
           account_status,
-          vibhag_id
+          vibhag_id,
+          vibhags!users_vibhag_id_fkey(vibhag_name)
         `,
           { count: 'exact' }
         )
@@ -1552,14 +1595,19 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .eq('is_verified', true)
         .is('deleted_at', null);
 
-      if (requester.registration_type === 'miniClusterHead') {
-        if (!requester.vibhag_id || requester.vibhag_id === 'null') {
-          ApiResponse.error(res, 'Mini Cluster Head must be assigned to a vibhag to view verified members', 400);
-          return;
+      if (requester.registration_type === 'founderChairman') {
+        query = query.eq('registration_type', requestedUserType);
+      } else if (requester.registration_type === 'miniClusterHead') {
+        // MCH sees leaders in their mini cluster or assigned to them
+        query = query.eq('registration_type', requestedUserType);
+        
+        if (requester.vibhag_id && requester.vibhag_id !== 'null') {
+          query = query.or(`vibhag_id.eq.${requester.vibhag_id},superior_id.eq.${requester.id}`);
+        } else if (requester.district && requester.mini_cluster) {
+          query = query.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
+        } else {
+          query = query.eq('superior_id', requester.id);
         }
-        query = query
-          .eq('registration_type', requestedUserType)
-          .eq('vibhag_id', requester.vibhag_id);
       } else {
         query = query
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -1613,9 +1661,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type, vibhag_id')
+        .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
         .is('deleted_at', null)
         .single();
 
@@ -1628,18 +1676,19 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       let query = supabase
         .from('users')
-        .select('*')
+        .select('*, vibhags!users_vibhag_id_fkey(vibhag_name)')
         .eq('verification_status', 'rejected')
         .is('deleted_at', null);
 
-      if (requester.registration_type === 'miniClusterHead') {
-        if (!requester.vibhag_id || requester.vibhag_id === 'null') {
-          ApiResponse.error(res, 'Mini Cluster Head must be assigned to a vibhag to view rejected members', 400);
-          return;
-        }
-        query = query
-          .eq('registration_type', requestedUserType)
-          .eq('vibhag_id', requester.vibhag_id);
+      if (requester.registration_type === 'founderChairman') {
+        query = query.eq('registration_type', requestedUserType);
+      } else if (requester.registration_type === 'miniClusterHead') {
+        // MCH sees leaders in their mini cluster or assigned to them
+        query = query.eq('registration_type', requestedUserType);
+        
+        const filterStr = `superior_id.eq.${requester.id},district.eq.${requester.district}`;
+        console.log(`[DEBUG] getRejectedMembers - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
+        query = query.or(filterStr);
       } else {
         query = query
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])

@@ -423,6 +423,7 @@ export class AuthController {
         hierarchy_level: hierarchyLevel,
         district: district ?? null,
         village: village ?? null,
+        mini_cluster: req.body.mini_cluster ?? null, // Added mini_cluster here
         address: address ?? null,
         dob: dob ?? null,
         gender: gender ?? null,
@@ -445,6 +446,7 @@ export class AuthController {
         verification_status: isChairman ? 'approved' : 'pending',
         verified_by: null,
         verified_at: isChairman ? new Date().toISOString() : null,
+        verification_notes: null,
       })
       .select('id, email, phone, full_name, registration_type, hierarchy_level, is_verified, verification_status')
       .single();
