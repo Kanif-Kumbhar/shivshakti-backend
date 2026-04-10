@@ -127,12 +127,13 @@ export class VibhagController {
         return;
       }
 
-      // 2. Fetch all Bhags (Units) under this Mini Cluster
+      // 2. Fetch all Vibhags under this Mini Cluster using the unified view so
+      // we keep the real vibhag table id (used by work_locations) while still
+      // filtering by organizational unit parent_id.
       const { data: bhags, error: bhagsError } = await supabaseAdmin
-        .from('organizational_units')
-        .select('id, unit_name, total_members, verification_status, head_user_id')
+        .from('vibhags_unified')
+        .select('id, vibhag_name, total_members, verification_status, leader_id, created_at, organizational_unit_id, parent_id')
         .eq('parent_id', miniClusterId)
-        .eq('unit_type', 'vibhag')
         .is('deleted_at', null);
 
       if (bhagsError) {
@@ -145,11 +146,11 @@ export class VibhagController {
         (bhags || []).map(async (bhag) => {
           // Fetch leader details
           let leader = null;
-          if (bhag.head_user_id) {
+          if (bhag.leader_id) {
             const { data: leaderData } = await supabaseAdmin
               .from('users')
               .select('id, full_name, phone, photo_url')
-              .eq('id', bhag.head_user_id)
+              .eq('id', bhag.leader_id)
               .single();
             leader = leaderData;
           }
@@ -168,8 +169,11 @@ export class VibhagController {
 
           return {
             id: bhag.id,
-            name: bhag.unit_name,
+            name: bhag.vibhag_name,
+            organizational_unit_id: bhag.organizational_unit_id,
             total_members: bhag.total_members || 0,
+            verification_status: bhag.verification_status,
+            created_at: bhag.created_at,
             pending_leaders: pendingLeaders,
             verified_leaders: verifiedLeaders,
             leader: leader ? {

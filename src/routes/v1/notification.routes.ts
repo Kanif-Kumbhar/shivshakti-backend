@@ -10,6 +10,14 @@ router.get('/', AuthMiddleware.authenticate, NotificationController.getUserNotif
 // PATCH /api/v1/notifications/:id/read - Mark notification as read
 router.patch('/:id/read', AuthMiddleware.authenticate, NotificationController.markAsRead);
 
+// POST /api/v1/notifications/broadcast
+router.post(
+  '/broadcast',
+  AuthMiddleware.authenticate,
+  AuthMiddleware.requireRole('leader', 'miniClusterHead'),
+  NotificationController.sendBroadcast,
+);
+
 // POST /api/v1/notifications/send-fcm
 router.post('/send-fcm', NotificationController.sendFCM);
 

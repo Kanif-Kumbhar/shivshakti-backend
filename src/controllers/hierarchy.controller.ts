@@ -217,13 +217,44 @@ export class HierarchyController {
       // 1️⃣ Fetch the unit first so we know its level, name, and district
       const { data: existingUnit, error: fetchError } = await supabase
         .from('organizational_units')
-        .select('id, unit_name, district, hierarchy_level')
+        .select('*')
         .eq('id', id)
         .single();
 
       if (fetchError || !existingUnit) {
         res.status(404).json({ success: false, error: 'Unit not found' });
         return;
+      }
+
+      // 🔐 JURISDICTION CHECK for Mini Cluster Heads
+      const authReq = req as any;
+      const userRole = authReq.user.role;
+      const userId = authReq.user.userId;
+
+      if (userRole === 'miniclusterhead') {
+        const { data: user, error: userError } = await supabaseAdmin
+          .from('users')
+          .select('organizational_unit_id, district')
+          .eq('id', userId)
+          .single();
+
+        if (userError || !user) {
+          res.status(403).json({ success: false, error: 'Authorization error: User details not found' });
+          return;
+        }
+
+        // MCH can only verify units at level 0 (Vibhag) that belong to their Mini Cluster
+        const isParentMatch = existingUnit.parent_id === user.organizational_unit_id;
+        const isVibhag = existingUnit.hierarchy_level === 0;
+
+        if (!isVibhag || !isParentMatch) {
+          console.warn(`🚫 MCH ${userId} attempted to verify unauthorized unit ${id}`);
+          res.status(403).json({ 
+            success: false, 
+            error: 'Permission denied: You can only verify Bhags within your own Mini Cluster' 
+          });
+          return;
+        }
       }
 
       console.log(`✅ Verifying unit "${existingUnit.unit_name}" (level ${existingUnit.hierarchy_level}) → ${status}`);

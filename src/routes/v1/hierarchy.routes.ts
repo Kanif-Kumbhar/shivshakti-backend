@@ -36,7 +36,8 @@ const requireTopManagement = AuthMiddleware.requireRole(
   'cmo', 
   'coo',
   'managingDirector',
-  'executiveDirector'
+  'executiveDirector',
+  'miniClusterHead'
 );
 
 // ----------------------------------------------------

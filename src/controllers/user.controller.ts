@@ -687,7 +687,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       // 1. Get current user's org unit and info
       const { data: user, error: userError } = await supabase
         .from('users')
-        .select('id, organizational_unit_id, hierarchy_level, vibhag_id')
+        .select('id, organizational_unit_id, hierarchy_level, vibhag_id, registration_type, district, mini_cluster')
         .eq('id', authReq.user.userId)
         .single();
 
@@ -712,15 +712,125 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         // Also get the current unit itself
         const { data: currentUnit } = await supabase
           .from('organizational_units')
-          .select('id, unit_code, unit_name, unit_type, hierarchy_level, hierarchy_path')
+          .select('*')
           .eq('id', user.organizational_unit_id)
           .single();
 
-        const allUnits = currentUnit ? [currentUnit, ...(units || [])] : (units || []);
+        let allUnits = currentUnit ? [currentUnit, ...(units || [])] : (units || []);
+
+        if (user.registration_type === 'miniClusterHead' && user.district) {
+          const { data: districtUnits } = await supabase
+            .from('organizational_units')
+            .select('*')
+            .eq('district', user.district)
+            .eq('unit_type', 'vibhag')
+            .eq('is_active', true)
+            .is('deleted_at', null);
+
+          if (districtUnits) {
+            for (const du of districtUnits) {
+              if (!allUnits.some((u: any) => u.id === du.id)) {
+                allUnits.push(du);
+              }
+            }
+          }
+        }
+        
+        // 🔍 Enrich Units: RPC might miss key fields like head_user_id or district
+        const missingFields = allUnits.some((u: any) => u.head_user_id === undefined || !u.district);
+        if (missingFields && allUnits.length > 0) {
+          const unitIds = allUnits.map((u: any) => u.id);
+          const { data: enrichedUnits } = await supabase
+            .from('organizational_units')
+            .select('id, head_user_id, district, mini_cluster, cluster, zone, division, state, parent_id, unit_code, unit_name, unit_type, hierarchy_level, hierarchy_path')
+            .in('id', unitIds);
+            
+          if (enrichedUnits) {
+            for (const unit of allUnits) {
+              const eu = enrichedUnits.find((u: any) => u.id === unit.id);
+              if (eu) {
+                Object.assign(unit, eu);
+              }
+            }
+          }
+        }
+
+        const vibhagUnitIds = allUnits
+          .filter((unit: any) => unit.hierarchy_level === 0)
+          .map((unit: any) => unit.id);
+        
+        const unitHeadIds = allUnits
+          .filter((unit: any) => unit.head_user_id)
+          .map((unit: any) => unit.head_user_id);
+
+        let vibhagUsers: any[] = [];
+        if (vibhagUnitIds.length > 0 || unitHeadIds.length > 0) {
+          let extraUsersQuery = supabase
+            .from('users')
+            .select('id, full_name, registration_type, hierarchy_level, organizational_unit_id, vibhag_id, photo_url')
+            .is('deleted_at', null);
+          
+          if (vibhagUnitIds.length > 0 && unitHeadIds.length > 0) {
+             extraUsersQuery = extraUsersQuery.or(`vibhag_id.in.(${vibhagUnitIds.join(',')}),id.in.(${unitHeadIds.join(',')})`);
+          } else if (vibhagUnitIds.length > 0) {
+             extraUsersQuery = extraUsersQuery.in('vibhag_id', vibhagUnitIds);
+          } else {
+             extraUsersQuery = extraUsersQuery.in('id', unitHeadIds);
+          }
+
+          const { data: extraUsers, error: extraUsersError } = await extraUsersQuery;
+
+          if (extraUsersError) {
+            console.error('Error fetching vibhag users:', extraUsersError);
+          } else {
+            vibhagUsers = extraUsers || [];
+          }
+        }
 
         // Also get user's own profile in this directory if not included
-        const allUsers = users || [];
+        const allUsers = [...(users || [])];
+
+        for (const extraUser of vibhagUsers) {
+          const existingUser = allUsers.find((u: any) => u.id === extraUser.id);
+          const matchedUnit = allUnits.find((unit: any) => unit.id === extraUser.vibhag_id);
+          
+          if (existingUser) {
+            // Update existing user with vibhag_id if missing
+            existingUser.vibhag_id = existingUser.vibhag_id ?? extraUser.vibhag_id;
+            existingUser.organizational_unit_id = existingUser.organizational_unit_id ?? extraUser.organizational_unit_id ?? extraUser.vibhag_id;
+            if (matchedUnit) existingUser.unit_name = matchedUnit.unit_name;
+            continue;
+          }
+
+          allUsers.push({
+            ...extraUser,
+            organizational_unit_id: extraUser.organizational_unit_id ?? extraUser.vibhag_id,
+            unit_name: matchedUnit?.unit_name,
+          });
+        }
+
         const isUserIncluded = allUsers.some((u: any) => u.id === user.id);
+        
+        // ✅ Broaden for MCH: Include all leaders in their district
+        if (user.registration_type === 'miniClusterHead' && user.district) {
+          const { data: districtLeaders } = await supabase
+            .from('users')
+            .select('id, full_name, registration_type, hierarchy_level, organizational_unit_id, vibhag_id, photo_url')
+            .eq('registration_type', 'leader')
+            .eq('district', user.district)
+            .is('deleted_at', null);
+
+          if (districtLeaders) {
+            for (const dl of districtLeaders) {
+              if (!allUsers.some((u: any) => u.id === dl.id)) {
+                allUsers.push({
+                  ...dl,
+                  organizational_unit_id: dl.organizational_unit_id ?? dl.vibhag_id
+                });
+              }
+            }
+          }
+        }
         
         if (!isUserIncluded) {
           const { data: me } = await supabase
@@ -1583,6 +1693,8 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           address,
           mini_cluster,
           photo_url,
+          aadhaar_url,
+          pan_url,
           verified_at,
           verified_by,
           account_status,
@@ -1676,7 +1788,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
       let query = supabase
         .from('users')
-        .select('*, vibhags!users_vibhag_id_fkey(vibhag_name)')
+        .select('*, vibhags!users_vibhag_id_fkey (vibhag_name)')
         .eq('verification_status', 'rejected')
         .is('deleted_at', null);
 

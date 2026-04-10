@@ -14,7 +14,11 @@ interface AuthRequest extends Request {
 }
 
 export class AuthMiddleware {
-  private static async resolveUserIdentity(userIdOrAuthUid: string) {
+  private static async resolveUserIdentity(
+    userIdOrAuthUid: string,
+    phone?: string,
+    email?: string,
+  ) {
     let result = await supabase
       .from('users')
       .select('id, auth_uid, registration_type, is_active, deleted_at, phone, email, hierarchy_level')
@@ -35,6 +39,30 @@ export class AuthMiddleware {
       return result.data;
     }
 
+    if (phone) {
+      result = await supabase
+        .from('users')
+        .select('id, auth_uid, registration_type, is_active, deleted_at, phone, email, hierarchy_level')
+        .eq('phone', phone)
+        .single();
+
+      if (!result.error && result.data) {
+        return result.data;
+      }
+    }
+
+    if (email) {
+      result = await supabase
+        .from('users')
+        .select('id, auth_uid, registration_type, is_active, deleted_at, phone, email, hierarchy_level')
+        .eq('email', email)
+        .single();
+
+      if (!result.error && result.data) {
+        return result.data;
+      }
+    }
+
     return null;
   }
 
@@ -52,7 +80,11 @@ export class AuthMiddleware {
       }
 
       const decoded = JWTUtil.verifyAccessToken(token);
-      const resolvedUser = await AuthMiddleware.resolveUserIdentity(decoded.userId);
+      const resolvedUser = await AuthMiddleware.resolveUserIdentity(
+        decoded.userId,
+        decoded.phone,
+        decoded.email,
+      );
 
       if (!resolvedUser) {
         console.error(`❌ [AuthMiddleware.authenticate] User not found in DB. JWT userId: ${decoded.userId}`);
