@@ -103,6 +103,11 @@ router.get('/member/:userId', UserController.getMemberProfile);
 
 // Get quick stats for Sabhasadh dashboard
 router.get('/sabhasadh-stats', AuthMiddleware.requireRole('sabhasadh'), UserController.getSabhasadhStats);
+router.get(
+  '/leader/partners',
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  UserController.getLeaderPartners
+);
 
 // ========================================
 // VERIFICATION ROUTES (LEADER ONLY) 🔒

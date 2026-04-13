@@ -1,6 +1,10 @@
 import { Request, Response } from 'express';
 import { ApiResponse } from '../utils/apiResponse.util';
-import { supabase, supabaseAdmin } from '../config/supabase.config';
+import {
+  supabase,
+  supabaseAdmin,
+  partnerSupabaseAdmin,
+} from '../config/supabase.config';
 
 interface AuthRequest extends Request {
   user?: {
@@ -10,6 +14,11 @@ interface AuthRequest extends Request {
 }
 
 export class UserController {
+  private static readonly partnerSchema =
+    process.env.PARTNER_SUPABASE_SCHEMA?.trim() || 'public';
+  private static readonly partnerTable =
+    process.env.PARTNER_SUPABASE_TABLE?.trim() || 'partners';
+
   private static extractStoragePath(url: string | null): string | null {
     if (!url) return null;
 
@@ -147,6 +156,306 @@ export class UserController {
     }
 
     return transformed;
+  }
+
+  private static firstString(
+    row: Record<string, any>,
+    keys: string[],
+  ): string | null {
+    for (const key of keys) {
+      const value = row[key];
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim();
+      if (text && text.toLowerCase() !== 'null') {
+        return text;
+      }
+    }
+    return null;
+  }
+
+  private static firstNumber(row: Record<string, any>, keys: string[]): number {
+    for (const key of keys) {
+      const value = row[key];
+      if (typeof value === 'number') return value;
+      if (typeof value === 'string') {
+        const parsed = Number(
+          value.replace(/,/g, '').replace(/rs/gi, '').trim(),
+        );
+        if (!Number.isNaN(parsed)) return parsed;
+      }
+    }
+    return 0;
+  }
+
+  private static firstBoolean(row: Record<string, any>, keys: string[]): boolean {
+    for (const key of keys) {
+      const value = row[key];
+      if (typeof value === 'boolean') return value;
+      if (typeof value === 'number') return value !== 0;
+      if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase();
+        if (['true', '1', 'yes', 'verified', 'approved'].includes(normalized)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static firstDate(row: Record<string, any>, keys: string[]): string | null {
+    for (const key of keys) {
+      const value = row[key];
+      if (typeof value !== 'string') continue;
+      const date = new Date(value);
+      if (!Number.isNaN(date.getTime())) {
+        return date.toISOString();
+      }
+    }
+    return null;
+  }
+
+  private static getPartnerStatusTone(statusLabel: string): 'active' | 'warning' | 'inactive' {
+    const normalized = statusLabel.trim().toLowerCase();
+    if (
+      normalized.includes('active') ||
+      normalized.includes('approved') ||
+      normalized.includes('verified')
+    ) {
+      return 'active';
+    }
+    if (
+      normalized.includes('pending') ||
+      normalized.includes('review') ||
+      normalized.includes('hold')
+    ) {
+      return 'warning';
+    }
+    return 'inactive';
+  }
+
+  private static mapPartnerRow(row: Record<string, any>) {
+    const title =
+      UserController.firstString(row, [
+        'partner_name',
+        'business_name',
+        'company_name',
+        'shop_name',
+        'name',
+        'full_name',
+      ]) || 'Unnamed Partner';
+
+    const subtitle =
+      UserController.firstString(row, [
+        'service_name',
+        'service_category',
+        'category',
+        'business_type',
+        'profession',
+      ]) || 'Partner';
+
+    const city = UserController.firstString(row, ['city', 'district']);
+    const locality = UserController.firstString(row, ['area', 'village']);
+    const location = [locality, city].filter(Boolean).join(', ');
+    const phone = UserController.firstString(row, [
+      'phone',
+      'mobile',
+      'mobile_number',
+      'contact_number',
+    ]);
+    const email = UserController.firstString(row, ['email']);
+    const statusLabel =
+      UserController.firstString(row, [
+        'status',
+        'partner_status',
+        'account_status',
+        'verification_status',
+      ]) || 'Unknown';
+    const revenueValue = UserController.firstNumber(row, [
+      'total_revenue',
+      'revenue',
+      'lifetime_revenue',
+      'gross_revenue',
+    ]);
+    const jobsValue = Math.round(
+      UserController.firstNumber(row, [
+        'jobs_completed',
+        'completed_jobs',
+        'total_jobs',
+        'orders_count',
+        'total_orders',
+        'bookings_count',
+      ]),
+    );
+    const ratingValue = UserController.firstNumber(row, [
+      'rating',
+      'avg_rating',
+      'average_rating',
+    ]);
+    const isVerified =
+      UserController.firstBoolean(row, ['is_verified', 'verified', 'kyc_verified']) ||
+      statusLabel.toLowerCase().includes('verified');
+    const lastActivity =
+      UserController.firstDate(row, [
+        'updated_at',
+        'last_active_at',
+        'last_order_at',
+        'created_at',
+      ]) || new Date(0).toISOString();
+
+    const keyHighlights = [
+      jobsValue > 0 ? `${jobsValue} jobs` : null,
+      revenueValue > 0 ? `Rs ${revenueValue.toFixed(0)} revenue` : null,
+      ratingValue > 0 ? `${ratingValue.toFixed(1)} rating` : null,
+      location || null,
+    ]
+      .filter(Boolean)
+      .slice(0, 3);
+
+    const photoUrl = UserController.firstString(row, [
+      'photo_url',
+      'profile_photo_url',
+      'profile_photo',
+      'profile_image',
+      'photo',
+      'avatar',
+      'avatar_url',
+      'image_url',
+    ]);
+
+    return {
+      id:
+        UserController.firstString(row, ['id', 'partner_id']) ||
+        title,
+      title,
+      subtitle,
+      location,
+      phone,
+      email,
+      photo_url: photoUrl,
+      categoryLabel: subtitle,
+      statusLabel,
+      statusTone: UserController.getPartnerStatusTone(statusLabel),
+      isVerified,
+      revenueValue,
+      jobsValue,
+      ratingValue,
+      lastActivity,
+      keyHighlights,
+      raw: row,
+    };
+  }
+
+  static async transformPartnerWithSignedUrls(partner: any): Promise<any> {
+    if (!partner || !partner.photo_url) return partner;
+
+    const rawUrl = partner.photo_url;
+    console.log('🔄 Attempting to sign partner photo:', rawUrl);
+
+    let storagePath: string | null = null;
+
+    const publicMatch = rawUrl.match(/\/object\/(?:public|sign)\/(?:user-documents|partner-documents)\/(.+?)(\?|$)/);
+    if (publicMatch) {
+      storagePath = publicMatch[1];
+    } else if (!rawUrl.startsWith('http')) {
+      storagePath = rawUrl;
+    }
+
+    if (!storagePath) return partner;
+
+    const possibleBuckets = ['partner-documents', 'user-documents', 'partners', 'avatars', 'public'];
+    let signedUrl: string | null = null;
+
+    try {
+      for (const bucket of possibleBuckets) {
+        const { data, error } = await partnerSupabaseAdmin.storage
+          .from(bucket)
+          .createSignedUrl(storagePath, 3600 * 24 * 7);
+
+        if (!error && data?.signedUrl) {
+          signedUrl = data.signedUrl;
+          console.log(`✅ Success in bucket: [${bucket}]`);
+          break;
+        } else if (error) {
+          console.log(`ℹ️ Tried bucket [${bucket}]: ${error.message}`);
+        }
+      }
+
+      if (!signedUrl) {
+        const { data: mainData, error: mainError } = await supabaseAdmin.storage
+          .from('user-documents')
+          .createSignedUrl(storagePath, 3600 * 24 * 7);
+
+        if (!mainError && mainData?.signedUrl) {
+          signedUrl = mainData.signedUrl;
+        }
+      }
+
+      if (!signedUrl) return partner;
+
+      return {
+        ...partner,
+        photo_url: signedUrl,
+      };
+    } catch {
+      return partner;
+    }
+  }
+
+  private static partnerMatchesLeader(
+    row: Record<string, any>,
+    leader: { id?: string | null; auth_uid?: string | null; phone?: string | null; vibhag_id?: string | null },
+  ): boolean {
+    const leaderIdKeys = [
+      'leader_id',
+      'assigned_leader_id',
+      'lead_id',
+      'coordinator_id',
+      'manager_id',
+      'owner_id',
+      'user_id',
+    ];
+    const authKeys = ['leader_auth_uid', 'assigned_leader_auth_uid', 'auth_uid'];
+    const phoneKeys = ['leader_phone', 'assigned_leader_phone', 'contact_owner_phone'];
+    const vibhagKeys = ['vibhag_id', 'leader_vibhag_id', 'assigned_vibhag_id'];
+
+    const matchAny = (keys: string[], expected?: string | null) => {
+      if (!expected) return false;
+      const target = expected.trim().toLowerCase();
+      return keys.some((key) => {
+        const value = row[key];
+        return value !== undefined && value !== null && String(value).trim().toLowerCase() === target;
+      });
+    };
+
+    return (
+      matchAny(leaderIdKeys, leader.id) ||
+      matchAny(authKeys, leader.auth_uid) ||
+      matchAny(phoneKeys, leader.phone) ||
+      matchAny(vibhagKeys, leader.vibhag_id)
+    );
+  }
+
+  private static partnerRowsContainLeaderKeys(rows: Record<string, any>[]): boolean {
+    const knownKeys = new Set([
+      'leader_id',
+      'assigned_leader_id',
+      'lead_id',
+      'coordinator_id',
+      'manager_id',
+      'owner_id',
+      'user_id',
+      'leader_auth_uid',
+      'assigned_leader_auth_uid',
+      'auth_uid',
+      'leader_phone',
+      'assigned_leader_phone',
+      'contact_owner_phone',
+      'vibhag_id',
+      'leader_vibhag_id',
+      'assigned_vibhag_id',
+    ]);
+
+    return rows.some((row) => Object.keys(row).some((key) => knownKeys.has(key)));
   }
 
   static async updateDocuments(req: Request, res: Response): Promise<void> {
@@ -1966,6 +2275,229 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
   // ========================================
   // CHAIRMAN VERIFICATION ROUTES 👑
   // ========================================
+
+  static async getLeaderPartners(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+      const leaderId = authReq.user?.userId;
+      const page = Math.max(parseInt(String(req.query.page || '1'), 10) || 1, 1);
+      const limit = Math.min(
+        Math.max(parseInt(String(req.query.limit || '20'), 10) || 20, 1),
+        50,
+      );
+      const search = String(req.query.search || req.query.q || '')
+        .trim()
+        .toLowerCase();
+      const category = String(req.query.category || '').trim().toLowerCase();
+      const sortByRaw = String(req.query.sortBy || 'updated').trim().toLowerCase();
+      const sortOrder = String(req.query.sortOrder || 'desc').trim().toLowerCase() === 'asc'
+        ? 'asc'
+        : 'desc';
+      const sortBy = ['jobs', 'category', 'rating', 'name', 'updated'].includes(sortByRaw)
+        ? sortByRaw
+        : 'updated';
+
+      if (!leaderId) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const { data: leader, error: leaderError } = await supabaseAdmin
+        .from('users')
+        .select(`
+          id,
+          auth_uid,
+          phone,
+          full_name,
+          vibhag_id,
+          registration_type,
+          vibhags!users_vibhag_id_fkey(vibhag_name)
+        `)
+        .eq('id', leaderId)
+        .single();
+
+      if (leaderError || !leader) {
+        ApiResponse.error(res, 'Leader not found', 404);
+        return;
+      }
+
+      const { data: partnerRows, error: partnerError } = await partnerSupabaseAdmin
+        .schema(UserController.partnerSchema)
+        .from(UserController.partnerTable)
+        .select('*');
+
+      if (partnerError) {
+        ApiResponse.error(
+          res,
+          `Failed to fetch partners from ${UserController.partnerSchema}.${UserController.partnerTable}: ${partnerError.message}`,
+          500,
+        );
+        return;
+      }
+
+      const rows = ((partnerRows as Record<string, any>[] | null) || []).map(
+        (row) => ({ ...row }),
+      );
+
+      const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rows);
+      const filteredRows = hasLeaderKeys
+        ? rows.filter((row) =>
+            UserController.partnerMatchesLeader(row, {
+              id: leader.id,
+              auth_uid: leader.auth_uid,
+              phone: leader.phone,
+              vibhag_id: leader.vibhag_id,
+            }),
+          )
+        : rows;
+
+      let partners: any[] = await Promise.all(
+        filteredRows.map(async (row) => {
+          const mapped = UserController.mapPartnerRow(row);
+          return await (UserController as any).transformPartnerWithSignedUrls(mapped);
+        })
+      );
+
+      if (search) {
+        partners = partners.filter((partner: any) => {
+          const haystack = [
+            partner.title,
+            partner.subtitle,
+            partner.location,
+            partner.phone || '',
+            partner.email || '',
+            partner.categoryLabel,
+          ]
+              .join(' ')
+              .toLowerCase();
+          return haystack.includes(search);
+        });
+      }
+
+      if (category) {
+        partners = partners.filter(
+          (partner: any) => (partner.categoryLabel || '').trim().toLowerCase() == category,
+        );
+      }
+
+      partners.sort((a: any, b: any) => {
+        const direction = sortOrder === 'asc' ? 1 : -1;
+        switch (sortBy) {
+          case 'jobs':
+            return (a.jobsValue - b.jobsValue) * direction;
+          case 'rating':
+            return (
+              (a.ratingValue > b.ratingValue
+                ? 1
+                : a.ratingValue < b.ratingValue
+                    ? -1
+                    : 0) * direction
+            );
+          case 'category':
+            return (
+              a.categoryLabel.toLowerCase().localeCompare(
+                b.categoryLabel.toLowerCase(),
+              ) * direction
+            );
+          case 'name':
+            return a.title.toLowerCase().localeCompare(b.title.toLowerCase()) * direction;
+          case 'updated':
+          default:
+            const left = new Date(a.lastActivity).getTime();
+            const right = new Date(b.lastActivity).getTime();
+            return (left - right) * direction;
+        }
+      });
+
+      const categoryCounts = new Map<string, number>();
+      let activePartners = 0;
+      let verifiedPartners = 0;
+      let totalRevenue = 0;
+      let totalJobs = 0;
+
+      for (const partner of partners) {
+        categoryCounts.set(
+          partner.categoryLabel,
+          (categoryCounts.get(partner.categoryLabel) || 0) + 1,
+        );
+        if (partner.statusTone === 'active') activePartners += 1;
+        if (partner.isVerified) verifiedPartners += 1;
+        totalRevenue += partner.revenueValue;
+        totalJobs += partner.jobsValue;
+      }
+
+      const categoryBreakdown = Array.from(categoryCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([label, count]) => ({ label, count }));
+      const availableCategories = Array.from(
+        new Set(
+          partners
+            .map((partner) => partner.categoryLabel.trim())
+            .filter((value) => value.length > 0),
+        ),
+      ).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+      const totalPartners = partners.length;
+      const totalPages = Math.max(Math.ceil(totalPartners / limit), 1);
+      const safePage = Math.min(page, totalPages);
+      const startIndex = (safePage - 1) * limit;
+      const pagedPartners = partners.slice(startIndex, startIndex + limit);
+      const vibhagRelation = Array.isArray(leader.vibhags)
+        ? leader.vibhags[0]
+        : leader.vibhags;
+
+      ApiResponse.success(
+        res,
+        {
+          leader: {
+            id: leader.id,
+            authUid: leader.auth_uid,
+            phone: leader.phone,
+            fullName: leader.full_name,
+            vibhagId: leader.vibhag_id,
+            vibhagName: vibhagRelation?.vibhag_name || null,
+            registrationType: leader.registration_type,
+          },
+          stats: {
+            totalPartners,
+            activePartners,
+            verifiedPartners,
+            totalRevenue,
+            totalJobs,
+            categoryBreakdown,
+            availableCategories,
+          },
+          partners: pagedPartners,
+          meta: {
+            isFiltered: hasLeaderKeys,
+            filterLabel: hasLeaderKeys
+              ? 'Filtered using leader mapping fields from the partner source.'
+              : 'No leader mapping column found in partner source. Showing all partners.',
+            sourceSchema: UserController.partnerSchema,
+            sourceTable: UserController.partnerTable,
+            page: safePage,
+            limit,
+            totalPages,
+            totalPartners,
+            hasNextPage: safePage < totalPages,
+            hasPreviousPage: safePage > 1,
+            search,
+            category: category || null,
+            sortBy,
+            sortOrder,
+          },
+        },
+        'Leader partners fetched successfully',
+      );
+    } catch (error: any) {
+      console.error('Get leader partners error:', error);
+      ApiResponse.error(
+        res,
+        `Failed to fetch leader partners: ${error.message}`,
+        500,
+      );
+    }
+  }
 
   /**
    * Get all pending leaders (Chairman only)
