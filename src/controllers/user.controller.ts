@@ -18,6 +18,8 @@ export class UserController {
     process.env.PARTNER_SUPABASE_SCHEMA?.trim() || 'public';
   private static readonly partnerTable =
     process.env.PARTNER_SUPABASE_TABLE?.trim() || 'partners';
+  private static readonly partnerJobsTable =
+    process.env.PARTNER_SUPABASE_JOBS_TABLE?.trim() || 'jobs';
 
   private static extractStoragePath(url: string | null): string | null {
     if (!url) return null;
@@ -348,7 +350,18 @@ export class UserController {
   static async transformPartnerWithSignedUrls(partner: any): Promise<any> {
     if (!partner || !partner.photo_url) return partner;
 
-    const rawUrl = partner.photo_url;
+    const signedUrl = await UserController.signPartnerStorageUrl(partner.photo_url);
+    if (!signedUrl) return partner;
+
+    return {
+      ...partner,
+      photo_url: signedUrl,
+    };
+  }
+
+  private static async signPartnerStorageUrl(rawUrl: string | null): Promise<string | null> {
+    if (!rawUrl) return null;
+
     console.log('🔄 Attempting to sign partner photo:', rawUrl);
 
     let storagePath: string | null = null;
@@ -360,7 +373,7 @@ export class UserController {
       storagePath = rawUrl;
     }
 
-    if (!storagePath) return partner;
+    if (!storagePath) return rawUrl;
 
     const possibleBuckets = ['partner-documents', 'user-documents', 'partners', 'avatars', 'public'];
     let signedUrl: string | null = null;
@@ -390,14 +403,10 @@ export class UserController {
         }
       }
 
-      if (!signedUrl) return partner;
-
-      return {
-        ...partner,
-        photo_url: signedUrl,
-      };
+      if (!signedUrl) return rawUrl;
+      return signedUrl;
     } catch {
-      return partner;
+      return rawUrl;
     }
   }
 
@@ -456,6 +465,328 @@ export class UserController {
     ]);
 
     return rows.some((row) => Object.keys(row).some((key) => knownKeys.has(key)));
+  }
+
+  private static async getLeaderContext(leaderId: string) {
+    const { data: leader, error: leaderError } = await supabaseAdmin
+      .from('users')
+      .select(`
+        id,
+        auth_uid,
+        phone,
+        full_name,
+        vibhag_id,
+        registration_type,
+        vibhags!users_vibhag_id_fkey(vibhag_name)
+      `)
+      .eq('id', leaderId)
+      .single();
+
+    if (leaderError || !leader) {
+      return { leader: null, error: leaderError };
+    }
+
+    return { leader, error: null };
+  }
+
+  private static async getVisiblePartnerRowsForLeader(leader: any): Promise<{
+    rows: Record<string, any>[];
+    hasLeaderKeys: boolean;
+    error: any;
+  }> {
+    const { data: partnerRows, error } = await partnerSupabaseAdmin
+      .schema(UserController.partnerSchema)
+      .from(UserController.partnerTable)
+      .select('*');
+
+    const rows = ((partnerRows as Record<string, any>[] | null) || []).map(
+      (row) => ({ ...row }),
+    );
+
+    const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rows);
+    const filteredRows = hasLeaderKeys
+      ? rows.filter((row) =>
+          UserController.partnerMatchesLeader(row, {
+            id: leader.id,
+            auth_uid: leader.auth_uid,
+            phone: leader.phone,
+            vibhag_id: leader.vibhag_id,
+          }),
+        )
+      : rows;
+
+    return {
+      rows: filteredRows,
+      hasLeaderKeys,
+      error,
+    };
+  }
+
+  private static getPartnerIdentityValues(row: Record<string, any>): string[] {
+    const values = new Set<string>();
+    const candidateKeys = [
+      'id',
+      'partner_id',
+      'user_id',
+      'auth_uid',
+      'phone',
+      'mobile',
+      'email',
+    ];
+
+    for (const key of candidateKeys) {
+      const value = row[key];
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim().toLowerCase();
+      if (text) values.add(text);
+    }
+
+    return Array.from(values);
+  }
+
+  private static findPartnerRowById(
+    rows: Record<string, any>[],
+    partnerId: string,
+  ): Record<string, any> | null {
+    const target = partnerId.trim().toLowerCase();
+
+    for (const row of rows) {
+      const mappedId = (
+        UserController.firstString(row, ['id', 'partner_id']) || ''
+      ).trim().toLowerCase();
+      if (mappedId && mappedId === target) {
+        return row;
+      }
+
+      const identityValues = UserController.getPartnerIdentityValues(row);
+      if (identityValues.includes(target)) {
+        return row;
+      }
+    }
+
+    return null;
+  }
+
+  private static getPartnerJobStatusTone(statusLabel: string): 'active' | 'warning' | 'inactive' {
+    const normalized = statusLabel.trim().toLowerCase();
+    if (
+      normalized.includes('completed') ||
+      normalized.includes('done') ||
+      normalized.includes('success') ||
+      normalized.includes('closed')
+    ) {
+      return 'active';
+    }
+    if (
+      normalized.includes('pending') ||
+      normalized.includes('progress') ||
+      normalized.includes('assigned') ||
+      normalized.includes('open')
+    ) {
+      return 'warning';
+    }
+    return 'inactive';
+  }
+
+  private static mapPartnerJobRow(row: Record<string, any>) {
+    const title =
+      UserController.firstString(row, [
+        'job_title',
+        'title',
+        'service_name',
+        'work_name',
+        'name',
+      ]) || 'Job';
+    const statusLabel =
+      UserController.firstString(row, [
+        'status',
+        'job_status',
+        'work_status',
+        'booking_status',
+      ]) || 'Unknown';
+    const customerName = UserController.firstString(row, [
+      'customer_name',
+      'client_name',
+      'name',
+      'full_name',
+    ]);
+    const phone = UserController.firstString(row, [
+      'customer_phone',
+      'client_phone',
+      'phone',
+      'mobile',
+    ]);
+    const locality = UserController.firstString(row, [
+      'address',
+      'location',
+      'area',
+      'village',
+    ]);
+    const district = UserController.firstString(row, ['city', 'district']);
+    const amountValue = UserController.firstNumber(row, [
+      'amount',
+      'price',
+      'total_amount',
+      'final_amount',
+      'job_amount',
+    ]);
+    const createdAt =
+      UserController.firstDate(row, ['created_at', 'booked_at', 'assigned_at']) ||
+      new Date(0).toISOString();
+    const completedAt = UserController.firstDate(row, [
+      'completed_at',
+      'closed_at',
+      'updated_at',
+    ]);
+    const jobPhotoUrl = UserController.firstString(row, [
+      'job_photo',
+      'job_photo_url',
+      'completion_photo',
+      'photo_url',
+      'photo',
+      'image_url',
+    ]);
+    const reviewRating = UserController.firstNumber(row, [
+      'job_rating',
+      'rating',
+      'review_rating',
+    ]);
+    const reviewText = UserController.firstString(row, [
+      'job_review',
+      'review',
+      'review_text',
+      'customer_review',
+      'feedback',
+    ]);
+    const location = [locality, district].filter(Boolean).join(', ');
+    const normalizedStatus = statusLabel.trim().toLowerCase();
+    const isCompleted =
+      normalizedStatus.includes('completed') ||
+      normalizedStatus.includes('done') ||
+      normalizedStatus.includes('closed');
+
+    return {
+      id: UserController.firstString(row, ['id', 'job_id', 'booking_id', 'order_id']) || title,
+      title,
+      statusLabel,
+      statusTone: UserController.getPartnerJobStatusTone(statusLabel),
+      customerName,
+      phone,
+      location,
+      amountValue,
+      description:
+        UserController.firstString(row, [
+          'description',
+          'job_description',
+          'service_description',
+          'notes',
+          'remark',
+        ]) || '',
+      createdAt,
+      completedAt,
+      jobPhotoUrl,
+      jobReview: reviewText
+        ? {
+            text: reviewText,
+            rating: reviewRating > 0 ? reviewRating : null,
+          }
+        : null,
+      isCompleted,
+      raw: row,
+    };
+  }
+
+  private static async transformPartnerJobWithSignedUrls(job: any): Promise<any> {
+    if (!job || !job.jobPhotoUrl) return job;
+
+    const signedJobPhoto = await UserController.signPartnerStorageUrl(job.jobPhotoUrl);
+    if (!signedJobPhoto) return job;
+
+    return {
+      ...job,
+      jobPhotoUrl: signedJobPhoto,
+    };
+  }
+
+  private static rowMatchesPartnerJob(
+    row: Record<string, any>,
+    partnerIdentityValues: string[],
+  ): boolean {
+    const relationKeys = [
+      'partner_id',
+      'assigned_partner_id',
+      'service_partner_id',
+      'provider_id',
+      'vendor_id',
+      'worker_id',
+      'partner_user_id',
+      'partner_auth_uid',
+      'partner_phone',
+    ];
+
+    for (const key of relationKeys) {
+      const value = row[key];
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim().toLowerCase();
+      if (text && partnerIdentityValues.includes(text)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static async getPartnerJobsForLeader(leaderId: string, partnerId: string) {
+    const { leader, error: leaderError } = await UserController.getLeaderContext(leaderId);
+    if (leaderError || !leader) {
+      return { error: leaderError || new Error('Leader not found') };
+    }
+
+    const {
+      rows: visiblePartnerRows,
+      error: partnerRowsError,
+    } = await UserController.getVisiblePartnerRowsForLeader(leader);
+    if (partnerRowsError) {
+      return { error: partnerRowsError };
+    }
+    const partnerRow = UserController.findPartnerRowById(visiblePartnerRows, partnerId);
+
+    if (!partnerRow) {
+      return { error: new Error('Partner not found') };
+    }
+
+    const { data: jobsRows, error: jobsError } = await partnerSupabaseAdmin
+      .schema(UserController.partnerSchema)
+      .from(UserController.partnerJobsTable)
+      .select('*')
+      .limit(500);
+
+    if (jobsError) {
+      return { error: jobsError };
+    }
+
+    const partnerIdentityValues = UserController.getPartnerIdentityValues(partnerRow);
+    const jobs = await Promise.all(
+      (((jobsRows as Record<string, any>[] | null) || []) as Record<string, any>[])
+        .filter((row) => UserController.rowMatchesPartnerJob(row, partnerIdentityValues))
+        .map(async (row) =>
+          UserController.transformPartnerJobWithSignedUrls(
+            UserController.mapPartnerJobRow({ ...row }),
+          ),
+        ),
+    );
+
+    jobs.sort((a: any, b: any) => {
+      const left = new Date(b.completedAt || b.createdAt).getTime();
+      const right = new Date(a.completedAt || a.createdAt).getTime();
+      return left - right;
+    });
+
+    return {
+      error: null,
+      partner: UserController.mapPartnerRow(partnerRow),
+      jobs,
+    };
   }
 
   static async updateDocuments(req: Request, res: Response): Promise<void> {
@@ -2494,6 +2825,112 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       ApiResponse.error(
         res,
         `Failed to fetch leader partners: ${error.message}`,
+        500,
+      );
+    }
+  }
+
+  static async getLeaderPartnerJobs(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+      const leaderId = authReq.user?.userId;
+      const partnerId = String(req.params.partnerId || '').trim();
+
+      if (!leaderId) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      if (!partnerId) {
+        ApiResponse.error(res, 'Partner ID is required', 400);
+        return;
+      }
+
+      const { error, partner, jobs } = await UserController.getPartnerJobsForLeader(
+        leaderId,
+        partnerId,
+      );
+
+      if (error) {
+        const statusCode = error.message === 'Partner not found' ? 404 : 500;
+        ApiResponse.error(res, `Failed to fetch partner jobs: ${error.message}`, statusCode);
+        return;
+      }
+
+      if (!partner) {
+        ApiResponse.error(res, 'Partner not found', 404);
+        return;
+      }
+
+      ApiResponse.success(
+        res,
+        {
+          partner,
+          jobs: jobs || [],
+          totalJobs: jobs?.length || 0,
+        },
+        'Partner jobs fetched successfully',
+      );
+    } catch (error: any) {
+      console.error('Get leader partner jobs error:', error);
+      ApiResponse.error(
+        res,
+        `Failed to fetch partner jobs: ${error.message}`,
+        500,
+      );
+    }
+  }
+
+  static async getLeaderPartnerJobDetail(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+      const leaderId = authReq.user?.userId;
+      const partnerId = String(req.params.partnerId || '').trim();
+      const jobId = String(req.params.jobId || '').trim().toLowerCase();
+
+      if (!leaderId) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      if (!partnerId || !jobId) {
+        ApiResponse.error(res, 'Partner ID and Job ID are required', 400);
+        return;
+      }
+
+      const { error, partner, jobs } = await UserController.getPartnerJobsForLeader(
+        leaderId,
+        partnerId,
+      );
+
+      if (error) {
+        const statusCode = error.message === 'Partner not found' ? 404 : 500;
+        ApiResponse.error(res, `Failed to fetch job detail: ${error.message}`, statusCode);
+        return;
+      }
+
+      const job = (jobs || []).find(
+        (item: any) => String(item.id || '').trim().toLowerCase() === jobId,
+      );
+
+      if (!job) {
+        ApiResponse.error(res, 'Job not found', 404);
+        return;
+      }
+
+      ApiResponse.success(
+        res,
+        {
+          partner,
+          job,
+        },
+        'Partner job detail fetched successfully',
+      );
+    } catch (error: any) {
+      console.error('Get leader partner job detail error:', error);
+      ApiResponse.error(
+        res,
+        `Failed to fetch job detail: ${error.message}`,
         500,
       );
     }

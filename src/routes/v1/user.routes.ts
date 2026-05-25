@@ -108,6 +108,16 @@ router.get(
   AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getLeaderPartners
 );
+router.get(
+  '/leader/partners/:partnerId/jobs',
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  UserController.getLeaderPartnerJobs
+);
+router.get(
+  '/leader/partners/:partnerId/jobs/:jobId',
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  UserController.getLeaderPartnerJobDetail
+);
 
 // ========================================
 // VERIFICATION ROUTES (LEADER ONLY) 🔒
