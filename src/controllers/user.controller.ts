@@ -1,6 +1,10 @@
 import { Request, Response } from 'express';
 import { ApiResponse } from '../utils/apiResponse.util';
-import { supabase, supabaseAdmin } from '../config/supabase.config';
+import {
+  supabase,
+  supabaseAdmin,
+  partnerSupabaseAdmin,
+} from '../config/supabase.config';
 
 interface AuthRequest extends Request {
   user?: {
@@ -10,6 +14,13 @@ interface AuthRequest extends Request {
 }
 
 export class UserController {
+  private static readonly partnerSchema =
+    process.env.PARTNER_SUPABASE_SCHEMA?.trim() || 'public';
+  private static readonly partnerTable =
+    process.env.PARTNER_SUPABASE_TABLE?.trim() || 'partners';
+  private static readonly partnerJobsTable =
+    process.env.PARTNER_SUPABASE_JOBS_TABLE?.trim() || 'jobs';
+
   private static extractStoragePath(url: string | null): string | null {
     if (!url) return null;
 
@@ -113,6 +124,671 @@ export class UserController {
   };
 }
 
+  static async transformUserWithStats(user: any, requesterType: string): Promise<any> {
+    const transformed = await UserController.transformUserWithSignedUrls(user);
+
+    // Flatten vibhag name if joined
+    if (user.vibhags) {
+       transformed.vibhag_name = user.vibhags.vibhag_name;
+       transformed.vibhagName = user.vibhags.vibhag_name;
+       transformed.unit_name = user.vibhags.vibhag_name;
+    }
+
+    // Fallback to mini_cluster for unit name if vibhag is missing
+    if (!transformed.unit_name && user.mini_cluster) {
+      transformed.unit_name = user.mini_cluster;
+      transformed.unitName = user.mini_cluster;
+    }
+
+    // If requester is MHead and target is a leader, add sabhasadh count
+    if (
+      requesterType === 'miniClusterHead' &&
+      (user.registration_type === 'leader' || user.registration_type === 'groupLeaderAssistant')
+    ) {
+      const { count } = await supabaseAdmin
+        .from('users')
+        .select('id', { count: 'exact', head: true })
+        .eq('leader_id', user.id)
+        .is('deleted_at', null);
+
+      return {
+        ...transformed,
+        sabhasadh_count: count || 0,
+      };
+    }
+
+    return transformed;
+  }
+
+  private static firstString(
+    row: Record<string, any>,
+    keys: string[],
+  ): string | null {
+    for (const key of keys) {
+      const value = row[key];
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim();
+      if (text && text.toLowerCase() !== 'null') {
+        return text;
+      }
+    }
+    return null;
+  }
+
+  private static firstNumber(row: Record<string, any>, keys: string[]): number {
+    for (const key of keys) {
+      const value = row[key];
+      if (typeof value === 'number') return value;
+      if (typeof value === 'string') {
+        const parsed = Number(
+          value.replace(/,/g, '').replace(/rs/gi, '').trim(),
+        );
+        if (!Number.isNaN(parsed)) return parsed;
+      }
+    }
+    return 0;
+  }
+
+  private static firstBoolean(row: Record<string, any>, keys: string[]): boolean {
+    for (const key of keys) {
+      const value = row[key];
+      if (typeof value === 'boolean') return value;
+      if (typeof value === 'number') return value !== 0;
+      if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase();
+        if (['true', '1', 'yes', 'verified', 'approved'].includes(normalized)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private static firstDate(row: Record<string, any>, keys: string[]): string | null {
+    for (const key of keys) {
+      const value = row[key];
+      if (typeof value !== 'string') continue;
+      const date = new Date(value);
+      if (!Number.isNaN(date.getTime())) {
+        return date.toISOString();
+      }
+    }
+    return null;
+  }
+
+  private static getPartnerStatusTone(statusLabel: string): 'active' | 'warning' | 'inactive' {
+    const normalized = statusLabel.trim().toLowerCase();
+    if (
+      normalized.includes('active') ||
+      normalized.includes('approved') ||
+      normalized.includes('verified')
+    ) {
+      return 'active';
+    }
+    if (
+      normalized.includes('pending') ||
+      normalized.includes('review') ||
+      normalized.includes('hold')
+    ) {
+      return 'warning';
+    }
+    return 'inactive';
+  }
+
+  private static mapPartnerRow(row: Record<string, any>) {
+    const title =
+      UserController.firstString(row, [
+        'partner_name',
+        'business_name',
+        'company_name',
+        'shop_name',
+        'name',
+        'full_name',
+      ]) || 'Unnamed Partner';
+
+    const subtitle =
+      UserController.firstString(row, [
+        'service_name',
+        'service_category',
+        'category',
+        'business_type',
+        'profession',
+      ]) || 'Partner';
+
+    const city = UserController.firstString(row, ['city', 'district']);
+    const locality = UserController.firstString(row, ['area', 'village']);
+    const location = [locality, city].filter(Boolean).join(', ');
+    const phone = UserController.firstString(row, [
+      'phone',
+      'mobile',
+      'mobile_number',
+      'contact_number',
+    ]);
+    const email = UserController.firstString(row, ['email']);
+    const statusLabel =
+      UserController.firstString(row, [
+        'status',
+        'partner_status',
+        'account_status',
+        'verification_status',
+      ]) || 'Unknown';
+    const revenueValue = UserController.firstNumber(row, [
+      'total_revenue',
+      'revenue',
+      'lifetime_revenue',
+      'gross_revenue',
+    ]);
+    const jobsValue = Math.round(
+      UserController.firstNumber(row, [
+        'jobs_completed',
+        'completed_jobs',
+        'total_jobs',
+        'orders_count',
+        'total_orders',
+        'bookings_count',
+      ]),
+    );
+    const ratingValue = UserController.firstNumber(row, [
+      'rating',
+      'avg_rating',
+      'average_rating',
+    ]);
+    const isVerified =
+      UserController.firstBoolean(row, ['is_verified', 'verified', 'kyc_verified']) ||
+      statusLabel.toLowerCase().includes('verified');
+    const lastActivity =
+      UserController.firstDate(row, [
+        'updated_at',
+        'last_active_at',
+        'last_order_at',
+        'created_at',
+      ]) || new Date(0).toISOString();
+
+    const keyHighlights = [
+      jobsValue > 0 ? `${jobsValue} jobs` : null,
+      revenueValue > 0 ? `Rs ${revenueValue.toFixed(0)} revenue` : null,
+      ratingValue > 0 ? `${ratingValue.toFixed(1)} rating` : null,
+      location || null,
+    ]
+      .filter(Boolean)
+      .slice(0, 3);
+
+    const photoUrl = UserController.firstString(row, [
+      'photo_url',
+      'profile_photo_url',
+      'profile_photo',
+      'profile_image',
+      'photo',
+      'avatar',
+      'avatar_url',
+      'image_url',
+    ]);
+
+    return {
+      id:
+        UserController.firstString(row, ['id', 'partner_id']) ||
+        title,
+      title,
+      subtitle,
+      location,
+      phone,
+      email,
+      photo_url: photoUrl,
+      categoryLabel: subtitle,
+      statusLabel,
+      statusTone: UserController.getPartnerStatusTone(statusLabel),
+      isVerified,
+      revenueValue,
+      jobsValue,
+      ratingValue,
+      lastActivity,
+      keyHighlights,
+      raw: row,
+    };
+  }
+
+  static async transformPartnerWithSignedUrls(partner: any): Promise<any> {
+    if (!partner || !partner.photo_url) return partner;
+
+    const signedUrl = await UserController.signPartnerStorageUrl(partner.photo_url);
+    if (!signedUrl) return partner;
+
+    return {
+      ...partner,
+      photo_url: signedUrl,
+    };
+  }
+
+  private static async signPartnerStorageUrl(rawUrl: string | null): Promise<string | null> {
+    if (!rawUrl) return null;
+
+    console.log('🔄 Attempting to sign partner photo:', rawUrl);
+
+    let storagePath: string | null = null;
+
+    const publicMatch = rawUrl.match(/\/object\/(?:public|sign)\/(?:user-documents|partner-documents)\/(.+?)(\?|$)/);
+    if (publicMatch) {
+      storagePath = publicMatch[1];
+    } else if (!rawUrl.startsWith('http')) {
+      storagePath = rawUrl;
+    }
+
+    if (!storagePath) return rawUrl;
+
+    const possibleBuckets = ['partner-documents', 'user-documents', 'partners', 'avatars', 'public'];
+    let signedUrl: string | null = null;
+
+    try {
+      for (const bucket of possibleBuckets) {
+        const { data, error } = await partnerSupabaseAdmin.storage
+          .from(bucket)
+          .createSignedUrl(storagePath, 3600 * 24 * 7);
+
+        if (!error && data?.signedUrl) {
+          signedUrl = data.signedUrl;
+          console.log(`✅ Success in bucket: [${bucket}]`);
+          break;
+        } else if (error) {
+          console.log(`ℹ️ Tried bucket [${bucket}]: ${error.message}`);
+        }
+      }
+
+      if (!signedUrl) {
+        const { data: mainData, error: mainError } = await supabaseAdmin.storage
+          .from('user-documents')
+          .createSignedUrl(storagePath, 3600 * 24 * 7);
+
+        if (!mainError && mainData?.signedUrl) {
+          signedUrl = mainData.signedUrl;
+        }
+      }
+
+      if (!signedUrl) return rawUrl;
+      return signedUrl;
+    } catch {
+      return rawUrl;
+    }
+  }
+
+  private static partnerMatchesLeader(
+    row: Record<string, any>,
+    leader: { id?: string | null; auth_uid?: string | null; phone?: string | null; vibhag_id?: string | null },
+  ): boolean {
+    const leaderIdKeys = [
+      'leader_id',
+      'assigned_leader_id',
+      'lead_id',
+      'coordinator_id',
+      'manager_id',
+      'owner_id',
+      'user_id',
+    ];
+    const authKeys = ['leader_auth_uid', 'assigned_leader_auth_uid', 'auth_uid'];
+    const phoneKeys = ['leader_phone', 'assigned_leader_phone', 'contact_owner_phone'];
+    const vibhagKeys = ['vibhag_id', 'leader_vibhag_id', 'assigned_vibhag_id'];
+
+    const matchAny = (keys: string[], expected?: string | null) => {
+      if (!expected) return false;
+      const target = expected.trim().toLowerCase();
+      return keys.some((key) => {
+        const value = row[key];
+        return value !== undefined && value !== null && String(value).trim().toLowerCase() === target;
+      });
+    };
+
+    return (
+      matchAny(leaderIdKeys, leader.id) ||
+      matchAny(authKeys, leader.auth_uid) ||
+      matchAny(phoneKeys, leader.phone) ||
+      matchAny(vibhagKeys, leader.vibhag_id)
+    );
+  }
+
+  private static partnerRowsContainLeaderKeys(rows: Record<string, any>[]): boolean {
+    const knownKeys = new Set([
+      'leader_id',
+      'assigned_leader_id',
+      'lead_id',
+      'coordinator_id',
+      'manager_id',
+      'owner_id',
+      'user_id',
+      'leader_auth_uid',
+      'assigned_leader_auth_uid',
+      'auth_uid',
+      'leader_phone',
+      'assigned_leader_phone',
+      'contact_owner_phone',
+      'vibhag_id',
+      'leader_vibhag_id',
+      'assigned_vibhag_id',
+    ]);
+
+    return rows.some((row) => Object.keys(row).some((key) => knownKeys.has(key)));
+  }
+
+  private static async getLeaderContext(leaderId: string) {
+    const { data: leader, error: leaderError } = await supabaseAdmin
+      .from('users')
+      .select(`
+        id,
+        auth_uid,
+        phone,
+        full_name,
+        vibhag_id,
+        registration_type,
+        vibhags!users_vibhag_id_fkey(vibhag_name)
+      `)
+      .eq('id', leaderId)
+      .single();
+
+    if (leaderError || !leader) {
+      return { leader: null, error: leaderError };
+    }
+
+    return { leader, error: null };
+  }
+
+  private static async getVisiblePartnerRowsForLeader(leader: any): Promise<{
+    rows: Record<string, any>[];
+    hasLeaderKeys: boolean;
+    error: any;
+  }> {
+    const { data: partnerRows, error } = await partnerSupabaseAdmin
+      .schema(UserController.partnerSchema)
+      .from(UserController.partnerTable)
+      .select('*');
+
+    const rows = ((partnerRows as Record<string, any>[] | null) || []).map(
+      (row) => ({ ...row }),
+    );
+
+    const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rows);
+    const filteredRows = hasLeaderKeys
+      ? rows.filter((row) =>
+          UserController.partnerMatchesLeader(row, {
+            id: leader.id,
+            auth_uid: leader.auth_uid,
+            phone: leader.phone,
+            vibhag_id: leader.vibhag_id,
+          }),
+        )
+      : rows;
+
+    return {
+      rows: filteredRows,
+      hasLeaderKeys,
+      error,
+    };
+  }
+
+  private static getPartnerIdentityValues(row: Record<string, any>): string[] {
+    const values = new Set<string>();
+    const candidateKeys = [
+      'id',
+      'partner_id',
+      'user_id',
+      'auth_uid',
+      'phone',
+      'mobile',
+      'email',
+    ];
+
+    for (const key of candidateKeys) {
+      const value = row[key];
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim().toLowerCase();
+      if (text) values.add(text);
+    }
+
+    return Array.from(values);
+  }
+
+  private static findPartnerRowById(
+    rows: Record<string, any>[],
+    partnerId: string,
+  ): Record<string, any> | null {
+    const target = partnerId.trim().toLowerCase();
+
+    for (const row of rows) {
+      const mappedId = (
+        UserController.firstString(row, ['id', 'partner_id']) || ''
+      ).trim().toLowerCase();
+      if (mappedId && mappedId === target) {
+        return row;
+      }
+
+      const identityValues = UserController.getPartnerIdentityValues(row);
+      if (identityValues.includes(target)) {
+        return row;
+      }
+    }
+
+    return null;
+  }
+
+  private static getPartnerJobStatusTone(statusLabel: string): 'active' | 'warning' | 'inactive' {
+    const normalized = statusLabel.trim().toLowerCase();
+    if (
+      normalized.includes('completed') ||
+      normalized.includes('done') ||
+      normalized.includes('success') ||
+      normalized.includes('closed')
+    ) {
+      return 'active';
+    }
+    if (
+      normalized.includes('pending') ||
+      normalized.includes('progress') ||
+      normalized.includes('assigned') ||
+      normalized.includes('open')
+    ) {
+      return 'warning';
+    }
+    return 'inactive';
+  }
+
+  private static mapPartnerJobRow(row: Record<string, any>) {
+    const title =
+      UserController.firstString(row, [
+        'job_title',
+        'title',
+        'service_name',
+        'work_name',
+        'name',
+      ]) || 'Job';
+    const statusLabel =
+      UserController.firstString(row, [
+        'status',
+        'job_status',
+        'work_status',
+        'booking_status',
+      ]) || 'Unknown';
+    const customerName = UserController.firstString(row, [
+      'customer_name',
+      'client_name',
+      'name',
+      'full_name',
+    ]);
+    const phone = UserController.firstString(row, [
+      'customer_phone',
+      'client_phone',
+      'phone',
+      'mobile',
+    ]);
+    const locality = UserController.firstString(row, [
+      'address',
+      'location',
+      'area',
+      'village',
+    ]);
+    const district = UserController.firstString(row, ['city', 'district']);
+    const amountValue = UserController.firstNumber(row, [
+      'amount',
+      'price',
+      'total_amount',
+      'final_amount',
+      'job_amount',
+    ]);
+    const createdAt =
+      UserController.firstDate(row, ['created_at', 'booked_at', 'assigned_at']) ||
+      new Date(0).toISOString();
+    const completedAt = UserController.firstDate(row, [
+      'completed_at',
+      'closed_at',
+      'updated_at',
+    ]);
+    const jobPhotoUrl = UserController.firstString(row, [
+      'job_photo',
+      'job_photo_url',
+      'completion_photo',
+      'photo_url',
+      'photo',
+      'image_url',
+    ]);
+    const reviewRating = UserController.firstNumber(row, [
+      'job_rating',
+      'rating',
+      'review_rating',
+    ]);
+    const reviewText = UserController.firstString(row, [
+      'job_review',
+      'review',
+      'review_text',
+      'customer_review',
+      'feedback',
+    ]);
+    const location = [locality, district].filter(Boolean).join(', ');
+    const normalizedStatus = statusLabel.trim().toLowerCase();
+    const isCompleted =
+      normalizedStatus.includes('completed') ||
+      normalizedStatus.includes('done') ||
+      normalizedStatus.includes('closed');
+
+    return {
+      id: UserController.firstString(row, ['id', 'job_id', 'booking_id', 'order_id']) || title,
+      title,
+      statusLabel,
+      statusTone: UserController.getPartnerJobStatusTone(statusLabel),
+      customerName,
+      phone,
+      location,
+      amountValue,
+      description:
+        UserController.firstString(row, [
+          'description',
+          'job_description',
+          'service_description',
+          'notes',
+          'remark',
+        ]) || '',
+      createdAt,
+      completedAt,
+      jobPhotoUrl,
+      jobReview: reviewText
+        ? {
+            text: reviewText,
+            rating: reviewRating > 0 ? reviewRating : null,
+          }
+        : null,
+      isCompleted,
+      raw: row,
+    };
+  }
+
+  private static async transformPartnerJobWithSignedUrls(job: any): Promise<any> {
+    if (!job || !job.jobPhotoUrl) return job;
+
+    const signedJobPhoto = await UserController.signPartnerStorageUrl(job.jobPhotoUrl);
+    if (!signedJobPhoto) return job;
+
+    return {
+      ...job,
+      jobPhotoUrl: signedJobPhoto,
+    };
+  }
+
+  private static rowMatchesPartnerJob(
+    row: Record<string, any>,
+    partnerIdentityValues: string[],
+  ): boolean {
+    const relationKeys = [
+      'partner_id',
+      'assigned_partner_id',
+      'service_partner_id',
+      'provider_id',
+      'vendor_id',
+      'worker_id',
+      'partner_user_id',
+      'partner_auth_uid',
+      'partner_phone',
+    ];
+
+    for (const key of relationKeys) {
+      const value = row[key];
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim().toLowerCase();
+      if (text && partnerIdentityValues.includes(text)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static async getPartnerJobsForLeader(leaderId: string, partnerId: string) {
+    const { leader, error: leaderError } = await UserController.getLeaderContext(leaderId);
+    if (leaderError || !leader) {
+      return { error: leaderError || new Error('Leader not found') };
+    }
+
+    const {
+      rows: visiblePartnerRows,
+      error: partnerRowsError,
+    } = await UserController.getVisiblePartnerRowsForLeader(leader);
+    if (partnerRowsError) {
+      return { error: partnerRowsError };
+    }
+    const partnerRow = UserController.findPartnerRowById(visiblePartnerRows, partnerId);
+
+    if (!partnerRow) {
+      return { error: new Error('Partner not found') };
+    }
+
+    const { data: jobsRows, error: jobsError } = await partnerSupabaseAdmin
+      .schema(UserController.partnerSchema)
+      .from(UserController.partnerJobsTable)
+      .select('*')
+      .limit(500);
+
+    if (jobsError) {
+      return { error: jobsError };
+    }
+
+    const partnerIdentityValues = UserController.getPartnerIdentityValues(partnerRow);
+    const jobs = await Promise.all(
+      (((jobsRows as Record<string, any>[] | null) || []) as Record<string, any>[])
+        .filter((row) => UserController.rowMatchesPartnerJob(row, partnerIdentityValues))
+        .map(async (row) =>
+          UserController.transformPartnerJobWithSignedUrls(
+            UserController.mapPartnerJobRow({ ...row }),
+          ),
+        ),
+    );
+
+    jobs.sort((a: any, b: any) => {
+      const left = new Date(b.completedAt || b.createdAt).getTime();
+      const right = new Date(a.completedAt || a.createdAt).getTime();
+      return left - right;
+    });
+
+    return {
+      error: null,
+      partner: UserController.mapPartnerRow(partnerRow),
+      jobs,
+    };
+  }
+
   static async updateDocuments(req: Request, res: Response): Promise<void> {
     try {
       const authReq = req as AuthRequest;
@@ -195,6 +871,82 @@ export class UserController {
     }
   }
 
+// PATCH /api/v1/user/resubmit-verification
+static resubmitVerification = async (req: Request, res: Response): Promise<void> => {
+  try {
+    const authReq = req as AuthRequest;
+
+    if (!authReq.user) {
+      ApiResponse.error(res, 'Unauthorized', 401);
+      return;
+    }
+
+    const userId = authReq.user.userId;
+
+    // Only allow resubmission if currently rejected
+    const { data: currentUser, error: fetchError } = await supabase
+      .from('users')
+      .select('verification_status')
+      .eq('id', userId)
+      .single();
+
+    if (fetchError || !currentUser) {
+      ApiResponse.error(res, 'User not found', 404);
+      return;
+    }
+
+    if (currentUser.verification_status !== 'rejected') {
+      ApiResponse.error(
+        res,
+        `Cannot resubmit. Current status is '${currentUser.verification_status}'. Only rejected accounts can resubmit.`,
+        400
+      );
+      return;
+    }
+
+    const {
+      full_name, phone, address, dob, gender,
+      aadhaar_url, pan_url, photo_url,
+    } = req.body;
+
+    const updateData: Record<string, any> = {
+      verification_status: 'pending',    // ← reset rejected → pending
+      verification_notes: null,          // ← clear old rejection reason (stored here)
+      is_verified: false,                // ← ensure not verified
+      verified_by: null,                 // ← clear previous verifier
+      verified_at: null,                 // ← clear previous verify timestamp
+      updated_at: new Date().toISOString(),
+    };
+
+    if (full_name)   updateData.full_name   = full_name;
+    if (phone)       updateData.phone       = phone;
+    if (address)     updateData.address     = address;
+    if (dob)         updateData.dob         = dob;
+    if (gender)      updateData.gender      = gender;
+    if (aadhaar_url) updateData.aadhaar_url = aadhaar_url;
+    if (pan_url)     updateData.pan_url     = pan_url;
+    if (photo_url)   updateData.photo_url   = photo_url;
+
+    const { data: updatedUser, error: updateError } = await supabaseAdmin
+      .from('users')
+      .update(updateData)
+      .eq('id', userId)
+      .select()
+      .single();
+
+    if (updateError) {
+      console.error('resubmitVerification DB error:', updateError);
+      ApiResponse.error(res, updateError.message, 500);
+      return;
+    }
+
+    ApiResponse.success(res, updatedUser, 'Verification resubmitted successfully. Pending review.');
+  } catch (error: any) {
+    console.error('resubmitVerification error:', error);
+    ApiResponse.error(res, error.message, 500);
+  }
+};
+  
   // ========================================
   // PROFILE ROUTES
   // ========================================
@@ -575,7 +1327,7 @@ export class UserController {
       // 1. Get current user's org unit and info
       const { data: user, error: userError } = await supabase
         .from('users')
-        .select('id, organizational_unit_id, hierarchy_level, vibhag_id')
+        .select('id, organizational_unit_id, hierarchy_level, vibhag_id, registration_type, district, mini_cluster')
         .eq('id', authReq.user.userId)
         .single();
 
@@ -600,15 +1352,125 @@ export class UserController {
         // Also get the current unit itself
         const { data: currentUnit } = await supabase
           .from('organizational_units')
-          .select('id, unit_code, unit_name, unit_type, hierarchy_level, hierarchy_path')
+          .select('*')
           .eq('id', user.organizational_unit_id)
           .single();
 
-        const allUnits = currentUnit ? [currentUnit, ...(units || [])] : (units || []);
+        let allUnits = currentUnit ? [currentUnit, ...(units || [])] : (units || []);
+
+        if (user.registration_type === 'miniClusterHead' && user.district) {
+          const { data: districtUnits } = await supabase
+            .from('organizational_units')
+            .select('*')
+            .eq('district', user.district)
+            .eq('unit_type', 'vibhag')
+            .eq('is_active', true)
+            .is('deleted_at', null);
+
+          if (districtUnits) {
+            for (const du of districtUnits) {
+              if (!allUnits.some((u: any) => u.id === du.id)) {
+                allUnits.push(du);
+              }
+            }
+          }
+        }
+        
+        // 🔍 Enrich Units: RPC might miss key fields like head_user_id or district
+        const missingFields = allUnits.some((u: any) => u.head_user_id === undefined || !u.district);
+        if (missingFields && allUnits.length > 0) {
+          const unitIds = allUnits.map((u: any) => u.id);
+          const { data: enrichedUnits } = await supabase
+            .from('organizational_units')
+            .select('id, head_user_id, district, mini_cluster, cluster, zone, division, state, parent_id, unit_code, unit_name, unit_type, hierarchy_level, hierarchy_path')
+            .in('id', unitIds);
+            
+          if (enrichedUnits) {
+            for (const unit of allUnits) {
+              const eu = enrichedUnits.find((u: any) => u.id === unit.id);
+              if (eu) {
+                Object.assign(unit, eu);
+              }
+            }
+          }
+        }
+
+        const vibhagUnitIds = allUnits
+          .filter((unit: any) => unit.hierarchy_level === 0)
+          .map((unit: any) => unit.id);
+        
+        const unitHeadIds = allUnits
+          .filter((unit: any) => unit.head_user_id)
+          .map((unit: any) => unit.head_user_id);
+
+        let vibhagUsers: any[] = [];
+        if (vibhagUnitIds.length > 0 || unitHeadIds.length > 0) {
+          let extraUsersQuery = supabase
+            .from('users')
+            .select('id, full_name, registration_type, hierarchy_level, organizational_unit_id, vibhag_id, photo_url')
+            .is('deleted_at', null);
+          
+          if (vibhagUnitIds.length > 0 && unitHeadIds.length > 0) {
+             extraUsersQuery = extraUsersQuery.or(`vibhag_id.in.(${vibhagUnitIds.join(',')}),id.in.(${unitHeadIds.join(',')})`);
+          } else if (vibhagUnitIds.length > 0) {
+             extraUsersQuery = extraUsersQuery.in('vibhag_id', vibhagUnitIds);
+          } else {
+             extraUsersQuery = extraUsersQuery.in('id', unitHeadIds);
+          }
+
+          const { data: extraUsers, error: extraUsersError } = await extraUsersQuery;
+
+          if (extraUsersError) {
+            console.error('Error fetching vibhag users:', extraUsersError);
+          } else {
+            vibhagUsers = extraUsers || [];
+          }
+        }
 
         // Also get user's own profile in this directory if not included
-        const allUsers = users || [];
+        const allUsers = [...(users || [])];
+
+        for (const extraUser of vibhagUsers) {
+          const existingUser = allUsers.find((u: any) => u.id === extraUser.id);
+          const matchedUnit = allUnits.find((unit: any) => unit.id === extraUser.vibhag_id);
+          
+          if (existingUser) {
+            // Update existing user with vibhag_id if missing
+            existingUser.vibhag_id = existingUser.vibhag_id ?? extraUser.vibhag_id;
+            existingUser.organizational_unit_id = existingUser.organizational_unit_id ?? extraUser.organizational_unit_id ?? extraUser.vibhag_id;
+            if (matchedUnit) existingUser.unit_name = matchedUnit.unit_name;
+            continue;
+          }
+
+          allUsers.push({
+            ...extraUser,
+            organizational_unit_id: extraUser.organizational_unit_id ?? extraUser.vibhag_id,
+            unit_name: matchedUnit?.unit_name,
+          });
+        }
+
         const isUserIncluded = allUsers.some((u: any) => u.id === user.id);
+        
+        // ✅ Broaden for MCH: Include all leaders in their district
+        if (user.registration_type === 'miniClusterHead' && user.district) {
+          const { data: districtLeaders } = await supabase
+            .from('users')
+            .select('id, full_name, registration_type, hierarchy_level, organizational_unit_id, vibhag_id, photo_url')
+            .eq('registration_type', 'leader')
+            .eq('district', user.district)
+            .is('deleted_at', null);
+
+          if (districtLeaders) {
+            for (const dl of districtLeaders) {
+              if (!allUsers.some((u: any) => u.id === dl.id)) {
+                allUsers.push({
+                  ...dl,
+                  organizational_unit_id: dl.organizational_unit_id ?? dl.vibhag_id
+                });
+              }
+            }
+          }
+        }
         
         if (!isUserIncluded) {
           const { data: me } = await supabase
@@ -958,25 +1820,23 @@ export class UserController {
       const limit = parseInt(req.query.limit as string) || 50;
       const offset = (page - 1) * limit;
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type')
+        .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized access to verification', 403);
         return;
       }
 
-      const {
-        data: members,
-        error,
-        count,
-      } = await supabase
+      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      let query = supabase
         .from('users')
         .select(
           `
@@ -986,27 +1846,60 @@ export class UserController {
           registration_type,
           district,
           village,
+          email,
+          dob,
+          gender,
+          address,
+          mini_cluster,
           photo_url,
           aadhaar_url,
           pan_url,
           created_at,
-          account_status
+          account_status,
+          vibhag_id,
+          vibhags!users_vibhag_id_fkey(vibhag_name)
         `,
           { count: 'exact' }
         )
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
         .eq('verification_status', 'pending')
         .eq('is_verified', false)
-        .is('deleted_at', null)
+        .is('deleted_at', null);
+
+      // Jurisdiction and User Type logic
+      if (requester.registration_type === 'founderChairman') {
+        // Chairman sees everything, no specific jurisdiction filter
+        query = query.eq('registration_type', requestedUserType);
+      } else if (requester.registration_type === 'miniClusterHead') {
+        // MCH sees leaders in their mini cluster or assigned to them
+        query = query.eq('registration_type', requestedUserType);
+        
+        if (requester.vibhag_id && requester.vibhag_id !== 'null') {
+          query = query.or(`vibhag_id.eq.${requester.vibhag_id},superior_id.eq.${requester.id}`);
+        } else if (requester.district && requester.mini_cluster) {
+          query = query.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
+        } else {
+          query = query.eq('superior_id', requester.id);
+        }
+      } else {
+        // Leaders see sabhasadh in their district/village
+        query = query
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+
+      const {
+        data: members,
+        error,
+        count,
+      } = await query
         .order('created_at', { ascending: true })
         .range(offset, offset + limit - 1);
 
       if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithStats(member, requester.registration_type))
       );
 
       ApiResponse.success(
@@ -1047,33 +1940,48 @@ export class UserController {
         return;
       }
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('registration_type, district, village, full_name')
+        .select('id, registration_type, district, village, full_name, vibhag_id, mini_cluster')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'miniClusterHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can approve members', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized to approve members', 403);
         return;
       }
 
-      const { data: member, error: memberError } = await supabase
+      let memberQuery = supabase
         .from('users')
         .select('*')
         .eq('id', memberIdToApprove)
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
         .eq('verification_status', 'pending')
-        .is('deleted_at', null)
-        .single();
+        .is('deleted_at', null);
+
+      if (requester.registration_type === 'miniClusterHead') {
+        memberQuery = memberQuery.eq('registration_type', 'leader');
+
+        if (requester.vibhag_id && requester.vibhag_id !== 'null') {
+          memberQuery = memberQuery.or(`vibhag_id.eq.${requester.vibhag_id},superior_id.eq.${requester.id}`);
+        } else if (requester.district && requester.mini_cluster) {
+          memberQuery = memberQuery.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
+        } else {
+          memberQuery = memberQuery.eq('superior_id', requester.id);
+        }
+      } else {
+        memberQuery = memberQuery
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+
+      const { data: member, error: memberError } = await memberQuery.single();
 
       if (memberError || !member) {
-        ApiResponse.error(res, 'Member not found or not eligible for verification', 404);
+        ApiResponse.error(res, 'Member not found or not in your jurisdiction for verification', 404);
         return;
       }
 
@@ -1084,7 +1992,7 @@ export class UserController {
           verification_status: 'approved',
           verified_by: leaderId,
           verified_at: new Date().toISOString(),
-          verification_notes: `Approved by Leader: ${leader.full_name}`,
+          verification_notes: `Approved by ${requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', memberIdToApprove)
@@ -1140,32 +2048,48 @@ export class UserController {
         return;
       }
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('registration_type, district, village, full_name')
+        .select('id, registration_type, district, village, full_name, vibhag_id, mini_cluster')
         .eq('id', leaderId)
-        .eq('registration_type', 'leader')
+        .in('registration_type', ['leader', 'miniClusterHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders can reject members', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized to reject members', 403);
         return;
       }
 
-      const { data: member, error: memberError } = await supabase
+      let memberQuery = supabase
         .from('users')
         .select('*')
         .eq('id', memberIdToReject)
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
-        .is('deleted_at', null)
-        .single();
+        .eq('verification_status', 'pending')
+        .is('deleted_at', null);
+
+      if (requester.registration_type === 'miniClusterHead') {
+        memberQuery = memberQuery.eq('registration_type', 'leader');
+
+        if (requester.vibhag_id && requester.vibhag_id !== 'null') {
+          memberQuery = memberQuery.or(`vibhag_id.eq.${requester.vibhag_id},superior_id.eq.${requester.id}`);
+        } else if (requester.district && requester.mini_cluster) {
+          memberQuery = memberQuery.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
+        } else {
+          memberQuery = memberQuery.eq('superior_id', requester.id);
+        }
+      } else {
+        memberQuery = memberQuery
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+
+      const { data: member, error: memberError } = await memberQuery.single();
 
       if (memberError || !member) {
-        ApiResponse.error(res, 'Member not found or not eligible', 404);
+        ApiResponse.error(res, 'Member not found or not in your jurisdiction', 404);
         return;
       }
 
@@ -1176,7 +2100,7 @@ export class UserController {
           verification_status: 'rejected',
           verified_by: leaderId,
           verified_at: new Date().toISOString(),
-          verification_notes: `Rejected by Leader: ${leader.full_name}\nReason: ${rejectionReasonText.trim()}`,
+          verification_notes: `Rejected by ${requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}\nReason: ${rejectionReasonText.trim()}`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', memberIdToReject)
@@ -1307,45 +2231,44 @@ export class UserController {
 
       const leaderId = authReq.user.userId;
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type')
+        .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders or Assistants can access statistics', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized access to statistics', 403);
         return;
       }
 
-      const { count: pending } = await supabase
+      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      let baseQuery = supabase
         .from('users')
         .select('*', { count: 'exact', head: true })
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
-        .eq('verification_status', 'pending')
         .is('deleted_at', null);
 
-      const { count: approved } = await supabase
-        .from('users')
-        .select('*', { count: 'exact', head: true })
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
-        .eq('verification_status', 'approved')
-        .is('deleted_at', null);
+      if (requester.registration_type === 'founderChairman') {
+        baseQuery = baseQuery.eq('registration_type', requestedUserType);
+      } else if (requester.registration_type === 'miniClusterHead') {
+        // MCH sees leaders in their district or assigned to them explicitly
+        baseQuery = baseQuery.eq('registration_type', requestedUserType);
+        const filterStr = `superior_id.eq.${requester.id},district.eq.${requester.district}`;
+        console.log(`[DEBUG] getVerificationStats - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
+        baseQuery = baseQuery.or(filterStr);
+      } else {
+        baseQuery = baseQuery
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
 
-      const { count: rejected } = await supabase
-        .from('users')
-        .select('*', { count: 'exact', head: true })
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
-        .eq('verification_status', 'rejected')
-        .is('deleted_at', null);
+      const { count: pending } = await baseQuery.eq('verification_status', 'pending');
+      const { count: approved } = await baseQuery.eq('verification_status', 'approved');
+      const { count: rejected } = await baseQuery.eq('verification_status', 'rejected');
 
       ApiResponse.success(
         res,
@@ -1354,8 +2277,7 @@ export class UserController {
           approved: approved || 0,
           rejected: rejected || 0,
           total: (pending || 0) + (approved || 0) + (rejected || 0),
-          district: leader.district,
-          village: leader.village,
+          jurisdiction: requester.registration_type === 'miniClusterHead' ? { vibhag_id: requester.vibhag_id } : { district: requester.district, village: requester.village },
         },
         'Statistics fetched successfully'
       );
@@ -1379,25 +2301,23 @@ export class UserController {
       const limit = parseInt(req.query.limit as string) || 50;
       const offset = (page - 1) * limit;
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village')
+        .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized access to verification', 403);
         return;
       }
 
-      const {
-        data: members,
-        error,
-        count,
-      } = await supabase
+      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      let query = supabase
         .from('users')
         .select(
           `
@@ -1407,26 +2327,57 @@ export class UserController {
           registration_type,
           district,
           village,
+          email,
+          dob,
+          gender,
+          address,
+          mini_cluster,
           photo_url,
+          aadhaar_url,
+          pan_url,
           verified_at,
           verified_by,
-          account_status
+          account_status,
+          vibhag_id,
+          vibhags!users_vibhag_id_fkey(vibhag_name)
         `,
           { count: 'exact' }
         )
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
         .eq('verification_status', 'approved')
         .eq('is_verified', true)
-        .is('deleted_at', null)
+        .is('deleted_at', null);
+
+      if (requester.registration_type === 'founderChairman') {
+        query = query.eq('registration_type', requestedUserType);
+      } else if (requester.registration_type === 'miniClusterHead') {
+        // MCH sees leaders in their mini cluster or assigned to them
+        query = query.eq('registration_type', requestedUserType);
+        
+        if (requester.vibhag_id && requester.vibhag_id !== 'null') {
+          query = query.or(`vibhag_id.eq.${requester.vibhag_id},superior_id.eq.${requester.id}`);
+        } else if (requester.district && requester.mini_cluster) {
+          query = query.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
+        } else {
+          query = query.eq('superior_id', requester.id);
+        }
+      } else {
+        query = query
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+      const {
+        data: members,
+        error,
+        count,
+      } = await query
         .order('verified_at', { ascending: false })
         .range(offset, offset + limit - 1);
 
       if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithStats(member, requester.registration_type))
       );
 
       ApiResponse.success(
@@ -1460,33 +2411,48 @@ export class UserController {
 
       const leaderId = authReq.user.userId;
 
-      const { data: leader, error: leaderError } = await supabase
+      const { data: requester, error: requesterError } = await supabase
         .from('users')
-        .select('district, village, registration_type')
+        .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
         .is('deleted_at', null)
         .single();
 
-      if (leaderError || !leader) {
-        ApiResponse.error(res, 'Only Leaders or Assistants can access this endpoint', 403);
+      if (requesterError || !requester) {
+        ApiResponse.error(res, 'Unauthorized access to rejected members', 403);
         return;
       }
 
-      const { data: members, error } = await supabase
+      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      let query = supabase
         .from('users')
-        .select('*')
-        .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
-        .eq('district', leader.district)
-        .eq('village', leader.village)
+        .select('*, vibhags!users_vibhag_id_fkey (vibhag_name)')
         .eq('verification_status', 'rejected')
-        .is('deleted_at', null)
-        .order('verified_at', { ascending: false });
+        .is('deleted_at', null);
+
+      if (requester.registration_type === 'founderChairman') {
+        query = query.eq('registration_type', requestedUserType);
+      } else if (requester.registration_type === 'miniClusterHead') {
+        // MCH sees leaders in their mini cluster or assigned to them
+        query = query.eq('registration_type', requestedUserType);
+        
+        const filterStr = `superior_id.eq.${requester.id},district.eq.${requester.district}`;
+        console.log(`[DEBUG] getRejectedMembers - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
+        query = query.or(filterStr);
+      } else {
+        query = query
+          .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
+          .eq('district', requester.district)
+          .eq('village', requester.village);
+      }
+      const { data: members, error } = await query.order('verified_at', { ascending: false });
 
       if (error) throw error;
 
       const transformedMembers = await Promise.all(
-        (members || []).map((member) => UserController.transformUserWithSignedUrls(member))
+        (members || []).map((member) => UserController.transformUserWithStats(member, requester.registration_type))
       );
 
       ApiResponse.success(
@@ -1640,6 +2606,335 @@ export class UserController {
   // ========================================
   // CHAIRMAN VERIFICATION ROUTES 👑
   // ========================================
+
+  static async getLeaderPartners(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+      const leaderId = authReq.user?.userId;
+      const page = Math.max(parseInt(String(req.query.page || '1'), 10) || 1, 1);
+      const limit = Math.min(
+        Math.max(parseInt(String(req.query.limit || '20'), 10) || 20, 1),
+        50,
+      );
+      const search = String(req.query.search || req.query.q || '')
+        .trim()
+        .toLowerCase();
+      const category = String(req.query.category || '').trim().toLowerCase();
+      const sortByRaw = String(req.query.sortBy || 'updated').trim().toLowerCase();
+      const sortOrder = String(req.query.sortOrder || 'desc').trim().toLowerCase() === 'asc'
+        ? 'asc'
+        : 'desc';
+      const sortBy = ['jobs', 'category', 'rating', 'name', 'updated'].includes(sortByRaw)
+        ? sortByRaw
+        : 'updated';
+
+      if (!leaderId) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      const { data: leader, error: leaderError } = await supabaseAdmin
+        .from('users')
+        .select(`
+          id,
+          auth_uid,
+          phone,
+          full_name,
+          vibhag_id,
+          registration_type,
+          vibhags!users_vibhag_id_fkey(vibhag_name)
+        `)
+        .eq('id', leaderId)
+        .single();
+
+      if (leaderError || !leader) {
+        ApiResponse.error(res, 'Leader not found', 404);
+        return;
+      }
+
+      const { data: partnerRows, error: partnerError } = await partnerSupabaseAdmin
+        .schema(UserController.partnerSchema)
+        .from(UserController.partnerTable)
+        .select('*');
+
+      if (partnerError) {
+        ApiResponse.error(
+          res,
+          `Failed to fetch partners from ${UserController.partnerSchema}.${UserController.partnerTable}: ${partnerError.message}`,
+          500,
+        );
+        return;
+      }
+
+      const rows = ((partnerRows as Record<string, any>[] | null) || []).map(
+        (row) => ({ ...row }),
+      );
+
+      const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rows);
+      const filteredRows = hasLeaderKeys
+        ? rows.filter((row) =>
+            UserController.partnerMatchesLeader(row, {
+              id: leader.id,
+              auth_uid: leader.auth_uid,
+              phone: leader.phone,
+              vibhag_id: leader.vibhag_id,
+            }),
+          )
+        : rows;
+
+      let partners: any[] = await Promise.all(
+        filteredRows.map(async (row) => {
+          const mapped = UserController.mapPartnerRow(row);
+          return await (UserController as any).transformPartnerWithSignedUrls(mapped);
+        })
+      );
+
+      if (search) {
+        partners = partners.filter((partner: any) => {
+          const haystack = [
+            partner.title,
+            partner.subtitle,
+            partner.location,
+            partner.phone || '',
+            partner.email || '',
+            partner.categoryLabel,
+          ]
+              .join(' ')
+              .toLowerCase();
+          return haystack.includes(search);
+        });
+      }
+
+      if (category) {
+        partners = partners.filter(
+          (partner: any) => (partner.categoryLabel || '').trim().toLowerCase() == category,
+        );
+      }
+
+      partners.sort((a: any, b: any) => {
+        const direction = sortOrder === 'asc' ? 1 : -1;
+        switch (sortBy) {
+          case 'jobs':
+            return (a.jobsValue - b.jobsValue) * direction;
+          case 'rating':
+            return (
+              (a.ratingValue > b.ratingValue
+                ? 1
+                : a.ratingValue < b.ratingValue
+                    ? -1
+                    : 0) * direction
+            );
+          case 'category':
+            return (
+              a.categoryLabel.toLowerCase().localeCompare(
+                b.categoryLabel.toLowerCase(),
+              ) * direction
+            );
+          case 'name':
+            return a.title.toLowerCase().localeCompare(b.title.toLowerCase()) * direction;
+          case 'updated':
+          default:
+            const left = new Date(a.lastActivity).getTime();
+            const right = new Date(b.lastActivity).getTime();
+            return (left - right) * direction;
+        }
+      });
+
+      const categoryCounts = new Map<string, number>();
+      let activePartners = 0;
+      let verifiedPartners = 0;
+      let totalRevenue = 0;
+      let totalJobs = 0;
+
+      for (const partner of partners) {
+        categoryCounts.set(
+          partner.categoryLabel,
+          (categoryCounts.get(partner.categoryLabel) || 0) + 1,
+        );
+        if (partner.statusTone === 'active') activePartners += 1;
+        if (partner.isVerified) verifiedPartners += 1;
+        totalRevenue += partner.revenueValue;
+        totalJobs += partner.jobsValue;
+      }
+
+      const categoryBreakdown = Array.from(categoryCounts.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([label, count]) => ({ label, count }));
+      const availableCategories = Array.from(
+        new Set(
+          partners
+            .map((partner) => partner.categoryLabel.trim())
+            .filter((value) => value.length > 0),
+        ),
+      ).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+      const totalPartners = partners.length;
+      const totalPages = Math.max(Math.ceil(totalPartners / limit), 1);
+      const safePage = Math.min(page, totalPages);
+      const startIndex = (safePage - 1) * limit;
+      const pagedPartners = partners.slice(startIndex, startIndex + limit);
+      const vibhagRelation = Array.isArray(leader.vibhags)
+        ? leader.vibhags[0]
+        : leader.vibhags;
+
+      ApiResponse.success(
+        res,
+        {
+          leader: {
+            id: leader.id,
+            authUid: leader.auth_uid,
+            phone: leader.phone,
+            fullName: leader.full_name,
+            vibhagId: leader.vibhag_id,
+            vibhagName: vibhagRelation?.vibhag_name || null,
+            registrationType: leader.registration_type,
+          },
+          stats: {
+            totalPartners,
+            activePartners,
+            verifiedPartners,
+            totalRevenue,
+            totalJobs,
+            categoryBreakdown,
+            availableCategories,
+          },
+          partners: pagedPartners,
+          meta: {
+            isFiltered: hasLeaderKeys,
+            filterLabel: hasLeaderKeys
+              ? 'Filtered using leader mapping fields from the partner source.'
+              : 'No leader mapping column found in partner source. Showing all partners.',
+            sourceSchema: UserController.partnerSchema,
+            sourceTable: UserController.partnerTable,
+            page: safePage,
+            limit,
+            totalPages,
+            totalPartners,
+            hasNextPage: safePage < totalPages,
+            hasPreviousPage: safePage > 1,
+            search,
+            category: category || null,
+            sortBy,
+            sortOrder,
+          },
+        },
+        'Leader partners fetched successfully',
+      );
+    } catch (error: any) {
+      console.error('Get leader partners error:', error);
+      ApiResponse.error(
+        res,
+        `Failed to fetch leader partners: ${error.message}`,
+        500,
+      );
+    }
+  }
+
+  static async getLeaderPartnerJobs(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+      const leaderId = authReq.user?.userId;
+      const partnerId = String(req.params.partnerId || '').trim();
+
+      if (!leaderId) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      if (!partnerId) {
+        ApiResponse.error(res, 'Partner ID is required', 400);
+        return;
+      }
+
+      const { error, partner, jobs } = await UserController.getPartnerJobsForLeader(
+        leaderId,
+        partnerId,
+      );
+
+      if (error) {
+        const statusCode = error.message === 'Partner not found' ? 404 : 500;
+        ApiResponse.error(res, `Failed to fetch partner jobs: ${error.message}`, statusCode);
+        return;
+      }
+
+      if (!partner) {
+        ApiResponse.error(res, 'Partner not found', 404);
+        return;
+      }
+
+      ApiResponse.success(
+        res,
+        {
+          partner,
+          jobs: jobs || [],
+          totalJobs: jobs?.length || 0,
+        },
+        'Partner jobs fetched successfully',
+      );
+    } catch (error: any) {
+      console.error('Get leader partner jobs error:', error);
+      ApiResponse.error(
+        res,
+        `Failed to fetch partner jobs: ${error.message}`,
+        500,
+      );
+    }
+  }
+
+  static async getLeaderPartnerJobDetail(req: Request, res: Response): Promise<void> {
+    try {
+      const authReq = req as AuthRequest;
+      const leaderId = authReq.user?.userId;
+      const partnerId = String(req.params.partnerId || '').trim();
+      const jobId = String(req.params.jobId || '').trim().toLowerCase();
+
+      if (!leaderId) {
+        ApiResponse.error(res, 'Unauthorized', 401);
+        return;
+      }
+
+      if (!partnerId || !jobId) {
+        ApiResponse.error(res, 'Partner ID and Job ID are required', 400);
+        return;
+      }
+
+      const { error, partner, jobs } = await UserController.getPartnerJobsForLeader(
+        leaderId,
+        partnerId,
+      );
+
+      if (error) {
+        const statusCode = error.message === 'Partner not found' ? 404 : 500;
+        ApiResponse.error(res, `Failed to fetch job detail: ${error.message}`, statusCode);
+        return;
+      }
+
+      const job = (jobs || []).find(
+        (item: any) => String(item.id || '').trim().toLowerCase() === jobId,
+      );
+
+      if (!job) {
+        ApiResponse.error(res, 'Job not found', 404);
+        return;
+      }
+
+      ApiResponse.success(
+        res,
+        {
+          partner,
+          job,
+        },
+        'Partner job detail fetched successfully',
+      );
+    } catch (error: any) {
+      console.error('Get leader partner job detail error:', error);
+      ApiResponse.error(
+        res,
+        `Failed to fetch job detail: ${error.message}`,
+        500,
+      );
+    }
+  }
 
   /**
    * Get all pending leaders (Chairman only)

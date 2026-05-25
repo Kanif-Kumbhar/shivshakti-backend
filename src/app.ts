@@ -18,6 +18,8 @@ import enquiryRoutes from './routes/v1/enquiry.routes';
 import grievanceRoutes from './routes/v1/grievance.routes';
 import hierarchyRoutes from './routes/v1/hierarchy.routes';
 import notificationRoutes from './routes/v1/notification.routes';
+import taskRoutes from './routes/v1/task.routes';
+import partnerRoutes from './routes/v1/partner.routes';
 
 const app: Application = express();
 
@@ -107,6 +109,8 @@ app.use('/api/v1/enquiries', enquiryRoutes);
 app.use('/api/v1/grievances', grievanceRoutes);
 app.use('/api/v1/hierarchy', hierarchyRoutes);
 app.use('/api/v1/notifications', notificationRoutes);
+app.use('/api/v1/tasks', taskRoutes);
+app.use('/api/v1/partners', partnerRoutes);
 
 // ✅ Development route logging
 if (CONFIG.NODE_ENV === 'development') {
@@ -176,6 +180,10 @@ if (CONFIG.NODE_ENV === 'development') {
   console.log('\n📋 Grievance Routes (/api/v1/grievances):');
   console.log('-'.repeat(50));
   printRoutes('/api/v1/grievances', grievanceRoutes.stack);
+
+  console.log('\n🤝 Partner Routes (/api/v1/partners):');
+  console.log('-'.repeat(50));
+  printRoutes('/api/v1/partners', partnerRoutes.stack);
 
   console.log('\n' + '='.repeat(50) + '\n');
 }

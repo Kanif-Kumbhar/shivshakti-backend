@@ -67,6 +67,22 @@ router.post(
   UserController.changePin
 );
 
+// ✅ NEW: Resubmit verification after rejection — resets status to 'pending'
+router.patch(
+  '/resubmit-verification',
+  ValidatorMiddleware.validate([
+    body('full_name').optional().isString().trim(),
+    body('phone').optional().isString().trim(),
+    body('address').optional().isString().trim(),
+    body('dob').optional().isISO8601().withMessage('Invalid date format'),
+    body('gender').optional().isIn(['male', 'female', 'other']),
+    body('aadhaar_url').optional().isString().trim(),
+    body('pan_url').optional().isString().trim(),
+    body('photo_url').optional().isString().trim(),
+  ]),
+  UserController.resubmitVerification   // ← add this method (see below)
+);
+
 router.delete('/profile', UserController.deleteAccount);
 
 // ========================================
@@ -87,6 +103,21 @@ router.get('/member/:userId', UserController.getMemberProfile);
 
 // Get quick stats for Sabhasadh dashboard
 router.get('/sabhasadh-stats', AuthMiddleware.requireRole('sabhasadh'), UserController.getSabhasadhStats);
+router.get(
+  '/leader/partners',
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  UserController.getLeaderPartners
+);
+router.get(
+  '/leader/partners/:partnerId/jobs',
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  UserController.getLeaderPartnerJobs
+);
+router.get(
+  '/leader/partners/:partnerId/jobs/:jobId',
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  UserController.getLeaderPartnerJobDetail
+);
 
 // ========================================
 // VERIFICATION ROUTES (LEADER ONLY) 🔒
@@ -94,31 +125,31 @@ router.get('/sabhasadh-stats', AuthMiddleware.requireRole('sabhasadh'), UserCont
 
 router.get(
   '/verification/pending',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getPendingMembers
 );
 
 router.get(
   '/verification/stats',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getVerificationStats
 );
 
 router.get(
   '/verification/approved',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getVerifiedMembers
 );
 
 router.get(
   '/verification/rejected',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
   UserController.getRejectedMembers
 );
 
 router.post(
   '/verification/approve',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'miniClusterHead'),
   ValidatorMiddleware.validate([
     body('member_id').optional().isString().notEmpty(),
     body('memberId').optional().isString().notEmpty(),
@@ -128,7 +159,7 @@ router.post(
 
 router.post(
   '/verification/reject',
-  AuthMiddleware.requireRole('leader'),
+  AuthMiddleware.requireRole('leader', 'miniClusterHead'),
   ValidatorMiddleware.validate([
     body('member_id').optional().isString().notEmpty(),
     body('memberId').optional().isString().notEmpty(),

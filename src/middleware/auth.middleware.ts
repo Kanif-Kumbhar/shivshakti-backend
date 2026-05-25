@@ -14,6 +14,58 @@ interface AuthRequest extends Request {
 }
 
 export class AuthMiddleware {
+  private static async resolveUserIdentity(
+    userIdOrAuthUid: string,
+    phone?: string,
+    email?: string,
+  ) {
+    let result = await supabase
+      .from('users')
+      .select('id, auth_uid, registration_type, is_active, deleted_at, phone, email, hierarchy_level')
+      .eq('id', userIdOrAuthUid)
+      .single();
+
+    if (!result.error && result.data) {
+      return result.data;
+    }
+
+    result = await supabase
+      .from('users')
+      .select('id, auth_uid, registration_type, is_active, deleted_at, phone, email, hierarchy_level')
+      .eq('auth_uid', userIdOrAuthUid)
+      .single();
+
+    if (!result.error && result.data) {
+      return result.data;
+    }
+
+    if (phone) {
+      result = await supabase
+        .from('users')
+        .select('id, auth_uid, registration_type, is_active, deleted_at, phone, email, hierarchy_level')
+        .eq('phone', phone)
+        .single();
+
+      if (!result.error && result.data) {
+        return result.data;
+      }
+    }
+
+    if (email) {
+      result = await supabase
+        .from('users')
+        .select('id, auth_uid, registration_type, is_active, deleted_at, phone, email, hierarchy_level')
+        .eq('email', email)
+        .single();
+
+      if (!result.error && result.data) {
+        return result.data;
+      }
+    }
+
+    return null;
+  }
+
   // =====================================================
   // AUTHENTICATE - Verify JWT token
   // =====================================================
@@ -28,7 +80,25 @@ export class AuthMiddleware {
       }
 
       const decoded = JWTUtil.verifyAccessToken(token);
-      (req as AuthRequest).user = decoded;
+      const resolvedUser = await AuthMiddleware.resolveUserIdentity(
+        decoded.userId,
+        decoded.phone,
+        decoded.email,
+      );
+
+      if (!resolvedUser) {
+        console.error(`❌ [AuthMiddleware.authenticate] User not found in DB. JWT userId: ${decoded.userId}`);
+        ApiResponse.error(res, 'User not found', 404);
+        return;
+      }
+
+      (req as AuthRequest).user = {
+        ...decoded,
+        userId: resolvedUser.id,
+        phone: resolvedUser.phone ?? decoded.phone,
+        email: resolvedUser.email ?? decoded.email,
+        role: resolvedUser.registration_type?.toLowerCase(),
+      };
       next();
     } catch (error: any) {
       ApiResponse.error(res, 'Invalid or expired token', 403);
@@ -48,13 +118,9 @@ export class AuthMiddleware {
           return;
         }
 
-        const { data: user, error } = await supabase
-          .from('users')
-          .select('registration_type, is_active, deleted_at, phone, email')
-          .eq('id', authReq.user.userId)
-          .single();
+        const user = await AuthMiddleware.resolveUserIdentity(authReq.user.userId);
 
-        if (error || !user) {
+        if (!user) {
           console.error(`❌ [AuthMiddleware.requireRole] User not found in DB. JWT userId: ${authReq.user.userId}`);
           ApiResponse.error(res, 'User not found', 404);
           return;
@@ -73,7 +139,10 @@ export class AuthMiddleware {
         const userRole = user.registration_type?.toLowerCase();
         const normalizedAllowedRoles = allowedRoles.map((role) => role.toLowerCase());
 
+        console.log(`[AuthMiddleware] User: ${authReq.user.userId}, Role: ${userRole}, Allowed: ${normalizedAllowedRoles.join(', ')}`);
+
         if (!normalizedAllowedRoles.includes(userRole)) {
+          console.warn(`[AuthMiddleware] Access Denied: User role '${userRole}' not in [${normalizedAllowedRoles.join(', ')}]`);
           ApiResponse.error(
             res,
             `Access denied. This endpoint requires: ${allowedRoles.join(' or ')} role`,
@@ -105,13 +174,9 @@ export class AuthMiddleware {
           return;
         }
 
-        const { data: user, error } = await supabase
-          .from('users')
-          .select('registration_type')
-          .eq('id', authReq.user.userId)
-          .single();
+        const user = await AuthMiddleware.resolveUserIdentity(authReq.user.userId);
 
-        if (error || !user || !allowedRoles.includes(user.registration_type as RegistrationType)) {
+        if (!user || !allowedRoles.includes(user.registration_type as RegistrationType)) {
           ApiResponse.error(res, 'Insufficient permissions', 403);
           return;
         }
@@ -136,13 +201,9 @@ export class AuthMiddleware {
           return;
         }
 
-        const { data: user, error } = await supabase
-          .from('users')
-          .select('hierarchy_level, registration_type, is_active')
-          .eq('id', authReq.user.userId)
-          .single();
+        const user = await AuthMiddleware.resolveUserIdentity(authReq.user.userId);
 
-        if (error || !user) {
+        if (!user) {
           console.error(`❌ [AuthMiddleware.checkHierarchyLevel] User not found in DB. JWT userId: ${authReq.user.userId}`);
           ApiResponse.error(res, 'User not found', 404);
           return;
@@ -188,13 +249,9 @@ export class AuthMiddleware {
           return;
         }
 
-        const { data: superior, error } = await supabase
-          .from('users')
-          .select('hierarchy_level, registration_type')
-          .eq('id', authReq.user.userId)
-          .single();
+        const superior = await AuthMiddleware.resolveUserIdentity(authReq.user.userId);
 
-        if (error || !superior) {
+        if (!superior) {
           ApiResponse.error(res, 'Superior user not found', 404);
           return;
         }
