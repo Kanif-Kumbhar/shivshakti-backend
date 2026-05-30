@@ -163,7 +163,11 @@ export class HierarchyController {
         query = query.eq('hierarchy_level', level);
       }
 
-      if (parentId) {
+      const isValidParentId =
+        parentId &&
+        /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(parentId);
+
+      if (isValidParentId) {
         query = query.eq('parent_id', parentId);
       }
 
