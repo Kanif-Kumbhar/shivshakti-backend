@@ -442,12 +442,11 @@ export class AuthController {
         superior_resolution_status: superiorResolutionStatus,
         intended_superior_level: intendedSuperiorLevel,
         is_active: true,
-        // ✅ Only chairman is auto-verified
-        // leader, groupLeaderAssistant, sabhasadh all wait for manual verification
-        is_verified: isChairman,
-        verification_status: isChairman ? 'approved' : 'pending',
+        // Chairman is marked verified after insert so verified_by can reference the new row.
+        is_verified: false,
+        verification_status: 'pending',
         verified_by: null,
-        verified_at: isChairman ? new Date().toISOString() : null,
+        verified_at: null,
         verification_notes: null,
       })
       .select('id, email, phone, full_name, registration_type, hierarchy_level, is_verified, verification_status')
@@ -460,6 +459,28 @@ export class AuthController {
         message: `Failed to create user profile: ${insertError?.message ?? 'unknown error'}`,
       });
       return;
+    }
+
+    if (isChairman) {
+      const { error: chairmanVerifyError } = await supabaseAdmin
+        .from('users')
+        .update({
+          is_verified: true,
+          verification_status: 'approved',
+          verified_by: newUser.id,
+          verified_at: new Date().toISOString(),
+        })
+        .eq('id', newUser.id);
+
+      if (chairmanVerifyError) {
+        await supabaseAdmin.from('users').delete().eq('id', newUser.id);
+        await supabase.auth.admin.deleteUser(authUid);
+        res.status(500).json({
+          success: false,
+          message: `Failed to verify chairman profile: ${chairmanVerifyError.message}`,
+        });
+        return;
+      }
     }
 
     // For Leader — create vibhag + optionally link MC Head org unit
