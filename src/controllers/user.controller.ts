@@ -359,6 +359,60 @@ export class UserController {
     };
   }
 
+  private static async mapPartnerToVerificationMember(
+    row: Record<string, any>,
+  ): Promise<any> {
+    const mappedPartner = UserController.mapPartnerRow(row);
+    const partnerWithPhoto = await UserController.transformPartnerWithSignedUrls(
+      mappedPartner,
+    );
+    const partnerType =
+      UserController.firstString(row, [
+        'partner_type',
+        'registration_type',
+        'user_type',
+        'type',
+      ]) || 'worker';
+    const location =
+      UserController.firstString(row, [
+        'village',
+        'area',
+        'address_text',
+        'address',
+        'location',
+      ]) || '';
+    const status =
+      UserController.firstString(row, [
+        'account_status',
+        'status',
+        'partner_status',
+        'verification_status',
+      ]) || 'ACTIVE';
+
+    return {
+      id: mappedPartner.id,
+      name: mappedPartner.title,
+      full_name: mappedPartner.title,
+      phone: mappedPartner.phone || '',
+      email: mappedPartner.email,
+      work: partnerType.toLowerCase().includes('worker') ? 'worker' : partnerType,
+      registration_type: 'worker',
+      partner_type: partnerType,
+      district: UserController.firstString(row, ['district', 'city']) || '',
+      village: location,
+      address: UserController.firstString(row, ['address_text', 'address']) || '',
+      photo_url: partnerWithPhoto.photo_url,
+      verified_at:
+        UserController.firstDate(row, ['verified_at', 'updated_at', 'created_at']) ||
+        new Date(0).toISOString(),
+      account_status: status,
+      verification_status: 'approved',
+      is_verified: true,
+      source: 'partner',
+      raw: row,
+    };
+  }
+
   private static async signPartnerStorageUrl(rawUrl: string | null): Promise<string | null> {
     if (!rawUrl) return null;
 
@@ -976,7 +1030,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       if (requestedUserId && requestedUserId !== authenticatedUserId) {
         const { data: authUser, error: authError } = await supabaseAdmin
           .from('users')
-          .select('registration_type, vibhag_id')
+          .select('id, auth_uid, phone, registration_type, vibhag_id')
           .eq('id', authenticatedUserId)
           .single();
 
@@ -994,6 +1048,38 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
         if (targetError || !targetUser) {
           console.error('❌ Target user lookup failed:', targetError);
+
+          if (
+            ['leader', 'groupLeaderAssistant', 'miniClusterHead'].includes(
+              authUser.registration_type,
+            )
+          ) {
+            const {
+              rows: visiblePartnerRows,
+              error: partnerRowsError,
+            } = await UserController.getVisiblePartnerRowsForLeader(authUser);
+
+            if (!partnerRowsError) {
+              const partnerRow = UserController.findPartnerRowById(
+                visiblePartnerRows,
+                targetUserId,
+              );
+
+              if (partnerRow) {
+                const partnerProfile =
+                  await UserController.mapPartnerToVerificationMember(partnerRow);
+                ApiResponse.success(
+                  res,
+                  partnerProfile,
+                  'Partner profile fetched successfully',
+                );
+                return;
+              }
+            } else {
+              console.error('❌ Partner lookup failed:', partnerRowsError);
+            }
+          }
+
           ApiResponse.error(res, 'User not found', 404);
           return;
         }
@@ -2316,6 +2402,82 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       }
 
       const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+
+      if (requestedUserType === 'worker') {
+        const { rows, error: partnerError } =
+          await UserController.getVisiblePartnerRowsForLeader(requester);
+
+        if (partnerError) {
+          ApiResponse.error(
+            res,
+            `Failed to fetch verified workers: ${partnerError.message}`,
+            500,
+          );
+          return;
+        }
+
+        const activeWorkerRows = rows.filter((row) => {
+          const isDeleted =
+            row.is_deleted === true ||
+            Boolean(row.deleted_at) ||
+            String(row.status || '').trim().toLowerCase() === 'deleted';
+          if (isDeleted) return false;
+
+          const partnerType = (
+            UserController.firstString(row, [
+              'partner_type',
+              'registration_type',
+              'user_type',
+              'type',
+            ]) || ''
+          ).toLowerCase();
+          if (partnerType && !partnerType.includes('worker')) return false;
+
+          const status = (
+            UserController.firstString(row, [
+              'verification_status',
+              'account_status',
+              'status',
+              'partner_status',
+            ]) || ''
+          ).toLowerCase();
+
+          return ['approved', 'verified', 'active'].some((value) =>
+            status.includes(value),
+          );
+        });
+
+        const transformedWorkers = await Promise.all(
+          activeWorkerRows.map((row) =>
+            UserController.mapPartnerToVerificationMember(row),
+          ),
+        );
+        transformedWorkers.sort(
+          (left, right) =>
+            new Date(right.verified_at).getTime() -
+            new Date(left.verified_at).getTime(),
+        );
+
+        const total = transformedWorkers.length;
+        const pagedWorkers = transformedWorkers.slice(offset, offset + limit);
+
+        ApiResponse.success(
+          res,
+          {
+            members: pagedWorkers,
+            count: pagedWorkers.length,
+            pagination: {
+              page,
+              limit,
+              total,
+              totalPages: Math.ceil(total / limit),
+              hasMore: offset + limit < total,
+            },
+          },
+          'Verified workers fetched successfully'
+        );
+        return;
+      }
 
       let query = supabase
         .from('users')
