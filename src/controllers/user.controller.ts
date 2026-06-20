@@ -2156,7 +2156,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer','founderChairman'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -2637,7 +2637,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer','founderChairman' ])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
