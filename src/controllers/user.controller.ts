@@ -20,6 +20,10 @@ export class UserController {
     process.env.PARTNER_SUPABASE_TABLE?.trim() || 'partners';
   private static readonly partnerJobsTable =
     process.env.PARTNER_SUPABASE_JOBS_TABLE?.trim() || 'jobs';
+  private static readonly partnerStatsCacheTable =
+    process.env.PARTNER_SUPABASE_STATS_CACHE_TABLE?.trim() || 'partners_stats_cache';
+  private static readonly professionsTable =
+    process.env.PARTNER_SUPABASE_PROFESSIONS_TABLE?.trim() || 'professions';
 
   private static extractStoragePath(url: string | null): string | null {
     if (!url) return null;
@@ -248,6 +252,7 @@ export class UserController {
 
     const subtitle =
       UserController.firstString(row, [
+        'profession_name',
         'service_name',
         'service_category',
         'category',
@@ -368,6 +373,9 @@ export class UserController {
     );
     const partnerType =
       UserController.firstString(row, [
+        'profession_name',
+        'profession',
+        'service_name',
         'partner_type',
         'registration_type',
         'user_type',
@@ -375,9 +383,9 @@ export class UserController {
       ]) || 'worker';
     const location =
       UserController.firstString(row, [
+        'address_text',
         'village',
         'area',
-        'address_text',
         'address',
         'location',
       ]) || '';
@@ -388,6 +396,26 @@ export class UserController {
         'partner_status',
         'verification_status',
       ]) || 'ACTIVE';
+    const joinedDate =
+      UserController.firstDate(row, ['created_at', 'joined_at', 'createdAt']) ||
+      mappedPartner.lastActivity;
+    const subscriptionEndDate = UserController.firstDate(row, [
+      'subscription_end_date',
+      'subscriptionEndDate',
+      'subscription_ends_at',
+      'subscriptionEndsAt',
+      'subscription_expiry',
+      'subscriptionExpiry',
+      'subscription_expires',
+      'subscriptionExpires',
+      'plan_expires_at',
+      'expires_at',
+      'valid_until',
+    ]);
+    const partnerStats =
+      row.partner_stats && typeof row.partner_stats === 'object'
+        ? row.partner_stats
+        : {};
 
     return {
       id: mappedPartner.id,
@@ -398,17 +426,75 @@ export class UserController {
       work: partnerType.toLowerCase().includes('worker') ? 'worker' : partnerType,
       registration_type: 'worker',
       partner_type: partnerType,
+      profession_id: UserController.getPartnerProfessionId(row),
+      profession_name:
+        UserController.firstString(row, [
+          'profession_name',
+          'profession',
+          'service_name',
+          'category',
+          'work_type',
+        ]) || partnerType,
       district: UserController.firstString(row, ['district', 'city']) || '',
       village: location,
+      address_text: UserController.firstString(row, ['address_text']) || location,
+      vibhag_name:
+        UserController.firstString(row, [
+          'vibhag_name',
+          'vibhagName',
+          'leader_vibhag',
+          'leaderVibhag',
+        ]) || location,
       address: UserController.firstString(row, ['address_text', 'address']) || '',
+      gender:
+        UserController.firstString(row, [
+          'gender',
+          'sex',
+          'user_gender',
+          'partner_gender',
+        ]) || null,
       photo_url: partnerWithPhoto.photo_url,
       verified_at:
         UserController.firstDate(row, ['verified_at', 'updated_at', 'created_at']) ||
         new Date(0).toISOString(),
+      created_at: joinedDate,
+      joined_date: joinedDate,
+      subscription_end_date: subscriptionEndDate,
       account_status: status,
       verification_status: 'approved',
       is_verified: true,
+      revenueValue: mappedPartner.revenueValue,
+      jobsValue: mappedPartner.jobsValue,
+      ratingValue: mappedPartner.ratingValue,
+      total_earnings: UserController.firstNumber(row, [
+        'total_earnings',
+        'total_earning',
+        'earnings',
+        'lifetime_earnings',
+        'total_revenue',
+      ]),
+      total_jobs: UserController.firstNumber(row, [
+        'total_jobs',
+        'jobs_completed',
+        'completed_jobs',
+        'orders_count',
+        'bookings_count',
+      ]),
+      completed_jobs: UserController.firstNumber(row, [
+        'completed_jobs',
+        'completed_job',
+        'jobs_completed',
+        'completed_orders',
+      ]),
+      cancelled_jobs: UserController.firstNumber(row, [
+        'cancelled_jobs',
+        'cancelled_job',
+        'canceled_jobs',
+        'jobs_cancelled',
+      ]),
+      rating: mappedPartner.ratingValue,
       source: 'partner',
+      partner_stats: partnerStats,
       raw: row,
     };
   }
@@ -556,10 +642,17 @@ export class UserController {
     const rows = ((partnerRows as Record<string, any>[] | null) || []).map(
       (row) => ({ ...row }),
     );
+    const statsRows = await UserController.getPartnerStatsRows();
+    const professionNameById = await UserController.getProfessionNameById();
+    const rowsWithStats = UserController.mergePartnerStatsIntoRows(rows, statsRows);
+    const rowsWithDetails = UserController.mergeProfessionsIntoRows(
+      rowsWithStats,
+      professionNameById,
+    );
 
-    const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rows);
+    const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rowsWithDetails);
     const filteredRows = hasLeaderKeys
-      ? rows.filter((row) =>
+      ? rowsWithDetails.filter((row) =>
           UserController.partnerMatchesLeader(row, {
             id: leader.id,
             auth_uid: leader.auth_uid,
@@ -567,7 +660,7 @@ export class UserController {
             vibhag_id: leader.vibhag_id,
           }),
         )
-      : rows;
+      : rowsWithDetails;
 
     return {
       rows: filteredRows,
@@ -596,6 +689,159 @@ export class UserController {
     }
 
     return Array.from(values);
+  }
+
+  private static partnerStatsMatchesPartner(
+    statsRow: Record<string, any>,
+    partnerIdentityValues: string[],
+  ): boolean {
+    const relationKeys = [
+      'partner_id',
+      'partnerId',
+      'user_id',
+      'userId',
+      'worker_id',
+      'workerId',
+      'provider_id',
+      'service_partner_id',
+      'auth_uid',
+      'phone',
+      'mobile',
+      'email',
+    ];
+
+    for (const key of relationKeys) {
+      const value = statsRow[key];
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim().toLowerCase();
+      if (text && partnerIdentityValues.includes(text)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static async getPartnerStatsRows(): Promise<Record<string, any>[]> {
+    const { data, error } = await partnerSupabaseAdmin
+      .schema(UserController.partnerSchema)
+      .from(UserController.partnerStatsCacheTable)
+      .select('*');
+
+    if (error) {
+      console.warn(
+        `⚠️ Failed to fetch ${UserController.partnerStatsCacheTable}: ${error.message}`,
+      );
+      return [];
+    }
+
+    return ((data as Record<string, any>[] | null) || []).map((row) => ({ ...row }));
+  }
+
+  private static mergePartnerStatsIntoRows(
+    rows: Record<string, any>[],
+    statsRows: Record<string, any>[],
+  ): Record<string, any>[] {
+    if (statsRows.length === 0) return rows;
+
+    return rows.map((row) => {
+      const partnerIdentityValues = UserController.getPartnerIdentityValues(row);
+      const stats = statsRows.find((statsRow) =>
+        UserController.partnerStatsMatchesPartner(statsRow, partnerIdentityValues),
+      );
+
+      if (!stats) return row;
+
+      return {
+        ...stats,
+        ...row,
+        partner_stats: stats,
+      };
+    });
+  }
+
+  private static getPartnerProfessionId(row: Record<string, any>): string | null {
+    return UserController.firstString(row, [
+      'profession_id',
+      'professionId',
+      'profession_type_id',
+      'professionTypeId',
+      'partner_type_id',
+      'partnerTypeId',
+      'service_id',
+      'serviceId',
+      'category_id',
+      'categoryId',
+      'work_type_id',
+      'workTypeId',
+    ]);
+  }
+
+  private static getProfessionName(row: Record<string, any>): string | null {
+    return UserController.firstString(row, [
+      'profession_name',
+      'professionName',
+      'name',
+      'title',
+      'service_name',
+      'serviceName',
+      'category_name',
+      'categoryName',
+      'type_name',
+      'typeName',
+    ]);
+  }
+
+  private static async getProfessionNameById(): Promise<Map<string, string>> {
+    const { data, error } = await partnerSupabaseAdmin
+      .schema(UserController.partnerSchema)
+      .from(UserController.professionsTable)
+      .select('*');
+
+    if (error) {
+      console.warn(
+        `⚠️ Failed to fetch ${UserController.professionsTable}: ${error.message}`,
+      );
+      return new Map();
+    }
+
+    const names = new Map<string, string>();
+    for (const profession of (data as Record<string, any>[] | null) || []) {
+      const id = UserController.firstString(profession, [
+        'id',
+        'profession_id',
+        'professionId',
+      ]);
+      const name = UserController.getProfessionName(profession);
+      if (id && name) {
+        names.set(id.trim().toLowerCase(), name);
+      }
+    }
+
+    return names;
+  }
+
+  private static mergeProfessionsIntoRows(
+    rows: Record<string, any>[],
+    professionNameById: Map<string, string>,
+  ): Record<string, any>[] {
+    if (professionNameById.size === 0) return rows;
+
+    return rows.map((row) => {
+      const professionId = UserController.getPartnerProfessionId(row);
+      if (!professionId) return row;
+
+      const professionName = professionNameById.get(
+        professionId.trim().toLowerCase(),
+      );
+      if (!professionName) return row;
+
+      return {
+        ...row,
+        profession_id: professionId,
+        profession_name: professionName,
+      };
+    });
   }
 
   private static findPartnerRowById(
@@ -2448,9 +2694,16 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         });
 
         const transformedWorkers = await Promise.all(
-          activeWorkerRows.map((row) =>
-            UserController.mapPartnerToVerificationMember(row),
-          ),
+          activeWorkerRows.map(async (row) => {
+            const worker = await UserController.mapPartnerToVerificationMember(row);
+            return {
+              ...worker,
+              district: requester.district || worker.district,
+              vibhag_id: requester.vibhag_id || worker.vibhag_id,
+              vibhag_name: requester.village || worker.vibhag_name,
+              village: requester.village || worker.village,
+            };
+          }),
         );
         transformedWorkers.sort(
           (left, right) =>
@@ -2831,10 +3084,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       const rows = ((partnerRows as Record<string, any>[] | null) || []).map(
         (row) => ({ ...row }),
       );
+      const statsRows = await UserController.getPartnerStatsRows();
+      const professionNameById = await UserController.getProfessionNameById();
+      const rowsWithStats = UserController.mergePartnerStatsIntoRows(rows, statsRows);
+      const rowsWithDetails = UserController.mergeProfessionsIntoRows(
+        rowsWithStats,
+        professionNameById,
+      );
 
-      const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rows);
+      const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rowsWithDetails);
       const filteredRows = hasLeaderKeys
-        ? rows.filter((row) =>
+        ? rowsWithDetails.filter((row) =>
             UserController.partnerMatchesLeader(row, {
               id: leader.id,
               auth_uid: leader.auth_uid,
@@ -2842,7 +3102,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
               vibhag_id: leader.vibhag_id,
             }),
           )
-        : rows;
+        : rowsWithDetails;
 
       let partners: any[] = await Promise.all(
         filteredRows.map(async (row) => {
