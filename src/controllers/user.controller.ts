@@ -131,8 +131,14 @@ export class UserController {
   static async transformUserWithStats(user: any, requesterType: string): Promise<any> {
     const transformed = await UserController.transformUserWithSignedUrls(user);
 
-    // Flatten vibhag name if joined
-    if (user.vibhags) {
+    // If they have an organizational unit, use that first
+    if (user.organizational_units && user.organizational_units.unit_name) {
+       transformed.unit_name = user.organizational_units.unit_name;
+       transformed.unitName = user.organizational_units.unit_name;
+    }
+
+    // Flatten vibhag name if joined (and no org unit name was found)
+    if (user.vibhags && !transformed.unit_name) {
        transformed.vibhag_name = user.vibhags.vibhag_name;
        transformed.vibhagName = user.vibhags.vibhag_name;
        transformed.unit_name = user.vibhags.vibhag_name;
@@ -1727,25 +1733,23 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           }
         }
 
-        const vibhagUnitIds = allUnits
-          .filter((unit: any) => unit.hierarchy_level === 0)
-          .map((unit: any) => unit.id);
+        const allUnitIds = allUnits.map((unit: any) => unit.id);
         
         const unitHeadIds = allUnits
           .filter((unit: any) => unit.head_user_id)
           .map((unit: any) => unit.head_user_id);
 
-        let vibhagUsers: any[] = [];
-        if (vibhagUnitIds.length > 0 || unitHeadIds.length > 0) {
+        let orgUsers: any[] = [];
+        if (allUnitIds.length > 0 || unitHeadIds.length > 0) {
           let extraUsersQuery = supabase
             .from('users')
             .select('id, full_name, registration_type, hierarchy_level, organizational_unit_id, vibhag_id, photo_url')
             .is('deleted_at', null);
           
-          if (vibhagUnitIds.length > 0 && unitHeadIds.length > 0) {
-             extraUsersQuery = extraUsersQuery.or(`vibhag_id.in.(${vibhagUnitIds.join(',')}),id.in.(${unitHeadIds.join(',')})`);
-          } else if (vibhagUnitIds.length > 0) {
-             extraUsersQuery = extraUsersQuery.in('vibhag_id', vibhagUnitIds);
+          if (allUnitIds.length > 0 && unitHeadIds.length > 0) {
+             extraUsersQuery = extraUsersQuery.or(`organizational_unit_id.in.(${allUnitIds.join(',')}),vibhag_id.in.(${allUnitIds.join(',')}),id.in.(${unitHeadIds.join(',')})`);
+          } else if (allUnitIds.length > 0) {
+             extraUsersQuery = extraUsersQuery.or(`organizational_unit_id.in.(${allUnitIds.join(',')}),vibhag_id.in.(${allUnitIds.join(',')})`);
           } else {
              extraUsersQuery = extraUsersQuery.in('id', unitHeadIds);
           }
@@ -1753,18 +1757,18 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           const { data: extraUsers, error: extraUsersError } = await extraUsersQuery;
 
           if (extraUsersError) {
-            console.error('Error fetching vibhag users:', extraUsersError);
+            console.error('Error fetching org users:', extraUsersError);
           } else {
-            vibhagUsers = extraUsers || [];
+            orgUsers = extraUsers || [];
           }
         }
 
         // Also get user's own profile in this directory if not included
         const allUsers = [...(users || [])];
 
-        for (const extraUser of vibhagUsers) {
+        for (const extraUser of orgUsers) {
           const existingUser = allUsers.find((u: any) => u.id === extraUser.id);
-          const matchedUnit = allUnits.find((unit: any) => unit.id === extraUser.vibhag_id);
+          const matchedUnit = allUnits.find((unit: any) => unit.id === extraUser.organizational_unit_id || unit.id === extraUser.vibhag_id);
           
           if (existingUser) {
             // Update existing user with vibhag_id if missing
@@ -2166,7 +2170,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+      const requestedUserTypeRaw = req.query.user_type as string;
+      const requestedUserType = requestedUserTypeRaw === 'miniclusterhead' ? 'miniClusterHead' : 
+                               (requestedUserTypeRaw || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh'));
 
       let query = supabase
         .from('users')
@@ -2189,7 +2195,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           created_at,
           account_status,
           vibhag_id,
-          vibhags!users_vibhag_id_fkey(vibhag_name)
+          organizational_unit_id,
+          vibhags!users_vibhag_id_fkey(vibhag_name),
+          organizational_units!users_organizational_unit_id_fkey(unit_name)
         `,
           { count: 'exact' }
         )
@@ -2211,6 +2219,12 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           query = query.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
         } else {
           query = query.eq('superior_id', requester.id);
+        }
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        // Cluster Head sees mini cluster heads in their district
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
         }
       } else {
         // Leaders see sabhasadh in their district/village
@@ -2647,7 +2661,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+      const requestedUserTypeRaw = req.query.user_type as string;
+      const requestedUserType = requestedUserTypeRaw === 'miniclusterhead' ? 'miniClusterHead' : 
+                               (requestedUserTypeRaw || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh'));
 
       if (requestedUserType === 'worker') {
         const { rows, error: partnerError } =
@@ -2754,7 +2770,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           verified_by,
           account_status,
           vibhag_id,
-          vibhags!users_vibhag_id_fkey(vibhag_name)
+          organizational_unit_id,
+          vibhags!users_vibhag_id_fkey(vibhag_name),
+          organizational_units!users_organizational_unit_id_fkey(unit_name)
         `,
           { count: 'exact' }
         )
@@ -2774,6 +2792,11 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           query = query.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
         } else {
           query = query.eq('superior_id', requester.id);
+        }
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
         }
       } else {
         query = query
@@ -2839,11 +2862,13 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+      const requestedUserTypeRaw = req.query.user_type as string;
+      const requestedUserType = requestedUserTypeRaw === 'miniclusterhead' ? 'miniClusterHead' : 
+                               (requestedUserTypeRaw || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh'));
 
       let query = supabase
         .from('users')
-        .select('*, vibhags!users_vibhag_id_fkey (vibhag_name)')
+        .select('*, vibhags!users_vibhag_id_fkey (vibhag_name), organizational_units!users_organizational_unit_id_fkey(unit_name)')
         .eq('verification_status', 'rejected')
         .is('deleted_at', null);
 
@@ -2856,6 +2881,11 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         const filterStr = `superior_id.eq.${requester.id},district.eq.${requester.district}`;
         console.log(`[DEBUG] getRejectedMembers - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
         query = query.or(filterStr);
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
+        }
       } else {
         query = query
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
