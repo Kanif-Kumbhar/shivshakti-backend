@@ -871,7 +871,8 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
     // Validate invitation token
     const invitation = await InvitationService.validateToken(invitation_token);
 
-    if (invitation.target_email && invitation.target_email.toLowerCase() !== normalizedEmail) {
+    if (invitation.target_email && invitation.target_email.toLowerCase().trim() !== normalizedEmail) {
+      console.log(`Email mismatch! Expected: '${invitation.target_email.toLowerCase().trim()}', Got: '${normalizedEmail}'`);
       res.status(400).json({
         success: false,
         message:
