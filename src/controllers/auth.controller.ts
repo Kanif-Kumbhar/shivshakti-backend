@@ -649,26 +649,35 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
     }
 
     // ── Hierarchy permission check ───────────────────────
-    const isFounderChairman = caller.registration_type === 'founderChairman';
-    const isCTO = caller.registration_type === 'cto';
-    const canCreateSameLevel = isFounderChairman || isCTO;
+    const HEAD_ROLES = [
+      'founderChairman',
+      'ceo',
+      'cto',
+      'cfo',
+      'coo',
+      'chro',
+      'cmo',
+      'stateAdministrativeOfficer',
+      'divisionalOperationsHead',
+      'zoneOperationsHead',
+      'clusterAdministrativeOfficer',
+      'miniClusterHead',
+    ];
+    const isCallerHead = HEAD_ROLES.includes(caller.registration_type);
 
-    if (canCreateSameLevel) {
-      if (targetLevel > caller.hierarchy_level) {
-        res.status(403).json({
-          success: false,
-          message: `You can only invite users at your level (${caller.hierarchy_level}) or below. The role "${registration_type}" is at level ${targetLevel}.`,
-        });
-        return;
-      }
-    } else {
-      if (targetLevel >= caller.hierarchy_level) {
-        res.status(403).json({
-          success: false,
-          message: `You can only invite users below your level (${caller.hierarchy_level}). The role "${registration_type}" is at level ${targetLevel}.`,
-        });
-        return;
-      }
+    let isAllowed = false;
+    if (targetLevel === caller.hierarchy_level - 1) {
+      isAllowed = true;
+    } else if (isCallerHead && targetLevel === caller.hierarchy_level && registration_type !== caller.registration_type) {
+      isAllowed = true;
+    }
+
+    if (!isAllowed) {
+      res.status(403).json({
+        success: false,
+        message: `You do not have permission to invite a "${registration_type}" (level ${targetLevel}).`,
+      });
+      return;
     }
 
     // ── Check for duplicate pending invitation ───────────

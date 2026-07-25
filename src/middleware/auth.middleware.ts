@@ -189,7 +189,7 @@ export class AuthMiddleware {
   }
 
   // =====================================================
-  // NEW: CHECK HIERARCHY LEVEL - Verify user's hierarchy
+  // CHECK HIERARCHY LEVEL - Verify user's hierarchy
   // =====================================================
   static checkHierarchyLevel(minLevel: number) {
     return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -231,7 +231,7 @@ export class AuthMiddleware {
   }
 
   // =====================================================
-  // NEW: CAN CREATE USER - Check if user can create specific role
+  // CAN CREATE USER - Check if user can invite a role
   // =====================================================
   static canCreateUser() {
     return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -256,38 +256,42 @@ export class AuthMiddleware {
           return;
         }
 
-        // Get target user hierarchy level
-        const hierarchyLevel = await supabase.rpc('calculate_hierarchy_level', {
+        // Get target role's hierarchy level via DB function
+        const { data: targetLevel } = await supabase.rpc('calculate_hierarchy_level', {
           reg_type: registration_type,
         });
 
-        const targetLevel = hierarchyLevel.data || 0;
+        // Designated Head roles that can invite same-level users (but not another of their own role)
+        const HEAD_ROLES = [
+          'founderChairman',
+          'ceo', 'cto', 'cfo', 'coo', 'chro', 'cmo',
+          'stateAdministrativeOfficer',
+          'divisionalOperationsHead',
+          'zoneOperationsHead',
+          'clusterAdministrativeOfficer',
+          'miniClusterHead',
+        ];
+        const isHead = HEAD_ROLES.includes(superior.registration_type);
 
-        // Check if Chairman or CTO (can create same level)
-        const canCreateSameLevel =
-          superior.registration_type === 'founderChairman' || superior.registration_type === 'cto';
-
-        if (canCreateSameLevel) {
-          if (targetLevel > superior.hierarchy_level) {
-            ApiResponse.error(
-              res,
-              `You can only create users at your level (${superior.hierarchy_level}) or below`,
-              403
-            );
-            return;
-          }
-        } else {
-          if (targetLevel >= superior.hierarchy_level) {
-            ApiResponse.error(
-              res,
-              `You can only create users below your level (${superior.hierarchy_level})`,
-              403
-            );
-            return;
-          }
+        // Rule 1: Any user can invite exactly 1 level below them
+        if ((targetLevel ?? 0) === superior.hierarchy_level - 1) {
+          return next();
         }
 
-        next();
+        // Rule 2: Head roles can invite same-level roles, but NOT another of their exact role type
+        if (
+          isHead &&
+          (targetLevel ?? 0) === superior.hierarchy_level &&
+          registration_type !== superior.registration_type
+        ) {
+          return next();
+        }
+
+        ApiResponse.error(
+          res,
+          `You can only invite users 1 level below you, or same-level roles if you are a Head (except another ${superior.registration_type}).`,
+          403
+        );
       } catch (error) {
         ApiResponse.error(res, 'Authorization failed', 500);
       }
