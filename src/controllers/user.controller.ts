@@ -2160,7 +2160,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer','founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead', 'founderChairman'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -2171,8 +2171,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       }
 
       const requestedUserTypeRaw = req.query.user_type as string;
-      const requestedUserType = requestedUserTypeRaw === 'miniclusterhead' ? 'miniClusterHead' : 
-                               (requestedUserTypeRaw || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh'));
+      let requestedUserType = requestedUserTypeRaw || 'sabhasadh';
+      if (requestedUserTypeRaw) {
+        const rawLower = requestedUserTypeRaw.toLowerCase();
+        if (rawLower === 'miniclusterhead') requestedUserType = 'miniClusterHead';
+        else if (rawLower === 'clusteradministrativeofficer') requestedUserType = 'clusterAdministrativeOfficer';
+        else if (rawLower === 'zoneoperationshead') requestedUserType = 'zoneOperationsHead';
+      } else {
+        if (requester.registration_type === 'miniClusterHead') requestedUserType = 'leader';
+        else if (requester.registration_type === 'clusterAdministrativeOfficer') requestedUserType = 'miniClusterHead';
+        else if (requester.registration_type === 'zoneOperationsHead') requestedUserType = 'clusterAdministrativeOfficer';
+      }
 
       let query = supabase
         .from('users')
@@ -2222,6 +2231,12 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         }
       } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
         // Cluster Head sees mini cluster heads in their district
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'zoneOperationsHead') {
+        // Zone Head sees cluster heads in their district
         query = query.eq('registration_type', requestedUserType);
         if (requester.district) {
           query = query.eq('district', requester.district);
@@ -2290,7 +2305,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, registration_type, district, village, full_name, vibhag_id, mini_cluster')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'miniClusterHead'])
+        .in('registration_type', ['leader', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -2307,7 +2322,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .eq('verification_status', 'pending')
         .is('deleted_at', null);
 
-      if (requester.registration_type === 'miniClusterHead') {
+      if (requester.registration_type === 'zoneOperationsHead') {
+        memberQuery = memberQuery.eq('registration_type', 'clusterAdministrativeOfficer');
+        if (requester.district) {
+          memberQuery = memberQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        memberQuery = memberQuery.eq('registration_type', 'miniClusterHead');
+        if (requester.district) {
+          memberQuery = memberQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'miniClusterHead') {
         memberQuery = memberQuery.eq('registration_type', 'leader');
 
         if (requester.vibhag_id && requester.vibhag_id !== 'null') {
@@ -2338,7 +2363,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           verification_status: 'approved',
           verified_by: leaderId,
           verified_at: new Date().toISOString(),
-          verification_notes: `Approved by ${requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}`,
+          verification_notes: `Approved by ${requester.registration_type === 'zoneOperationsHead' ? 'Zone Head' : requester.registration_type === 'clusterAdministrativeOfficer' ? 'Cluster Head' : requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', memberIdToApprove)
@@ -2398,7 +2423,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, registration_type, district, village, full_name, vibhag_id, mini_cluster')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'miniClusterHead'])
+        .in('registration_type', ['leader', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -2415,7 +2440,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .eq('verification_status', 'pending')
         .is('deleted_at', null);
 
-      if (requester.registration_type === 'miniClusterHead') {
+      if (requester.registration_type === 'zoneOperationsHead') {
+        memberQuery = memberQuery.eq('registration_type', 'clusterAdministrativeOfficer');
+        if (requester.district) {
+          memberQuery = memberQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        memberQuery = memberQuery.eq('registration_type', 'miniClusterHead');
+        if (requester.district) {
+          memberQuery = memberQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'miniClusterHead') {
         memberQuery = memberQuery.eq('registration_type', 'leader');
 
         if (requester.vibhag_id && requester.vibhag_id !== 'null') {
@@ -2446,7 +2481,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           verification_status: 'rejected',
           verified_by: leaderId,
           verified_at: new Date().toISOString(),
-          verification_notes: `Rejected by ${requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}\nReason: ${rejectionReasonText.trim()}`,
+          verification_notes: `Rejected by ${requester.registration_type === 'zoneOperationsHead' ? 'Zone Head' : requester.registration_type === 'clusterAdministrativeOfficer' ? 'Cluster Head' : requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}\nReason: ${rejectionReasonText.trim()}`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', memberIdToReject)
@@ -2581,7 +2616,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead', 'founderChairman'])
         .is('deleted_at', null)
         .single();
 
@@ -2590,7 +2625,18 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+      const requestedUserTypeRaw = req.query.user_type as string;
+      let requestedUserType = requestedUserTypeRaw || 'sabhasadh';
+      if (requestedUserTypeRaw) {
+        const rawLower = requestedUserTypeRaw.toLowerCase();
+        if (rawLower === 'miniclusterhead') requestedUserType = 'miniClusterHead';
+        else if (rawLower === 'clusteradministrativeofficer') requestedUserType = 'clusterAdministrativeOfficer';
+        else if (rawLower === 'zoneoperationshead') requestedUserType = 'zoneOperationsHead';
+      } else {
+        if (requester.registration_type === 'miniClusterHead') requestedUserType = 'leader';
+        else if (requester.registration_type === 'clusterAdministrativeOfficer') requestedUserType = 'miniClusterHead';
+        else if (requester.registration_type === 'zoneOperationsHead') requestedUserType = 'clusterAdministrativeOfficer';
+      }
 
       let baseQuery = supabase
         .from('users')
@@ -2605,6 +2651,16 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         const filterStr = `superior_id.eq.${requester.id},district.eq.${requester.district}`;
         console.log(`[DEBUG] getVerificationStats - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
         baseQuery = baseQuery.or(filterStr);
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        baseQuery = baseQuery.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          baseQuery = baseQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'zoneOperationsHead') {
+        baseQuery = baseQuery.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          baseQuery = baseQuery.eq('district', requester.district);
+        }
       } else {
         baseQuery = baseQuery
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -2623,7 +2679,11 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           approved: approved || 0,
           rejected: rejected || 0,
           total: (pending || 0) + (approved || 0) + (rejected || 0),
-          jurisdiction: requester.registration_type === 'miniClusterHead' ? { vibhag_id: requester.vibhag_id } : { district: requester.district, village: requester.village },
+          jurisdiction: requester.registration_type === 'miniClusterHead' 
+            ? { vibhag_id: requester.vibhag_id } 
+            : ['clusterAdministrativeOfficer', 'zoneOperationsHead'].includes(requester.registration_type)
+            ? { district: requester.district }
+            : { district: requester.district, village: requester.village },
         },
         'Statistics fetched successfully'
       );
@@ -2651,7 +2711,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer','founderChairman' ])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead', 'founderChairman' ])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -2662,8 +2722,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       }
 
       const requestedUserTypeRaw = req.query.user_type as string;
-      const requestedUserType = requestedUserTypeRaw === 'miniclusterhead' ? 'miniClusterHead' : 
-                               (requestedUserTypeRaw || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh'));
+      let requestedUserType = requestedUserTypeRaw || 'sabhasadh';
+      if (requestedUserTypeRaw) {
+        const rawLower = requestedUserTypeRaw.toLowerCase();
+        if (rawLower === 'miniclusterhead') requestedUserType = 'miniClusterHead';
+        else if (rawLower === 'clusteradministrativeofficer') requestedUserType = 'clusterAdministrativeOfficer';
+        else if (rawLower === 'zoneoperationshead') requestedUserType = 'zoneOperationsHead';
+      } else {
+        if (requester.registration_type === 'miniClusterHead') requestedUserType = 'leader';
+        else if (requester.registration_type === 'clusterAdministrativeOfficer') requestedUserType = 'miniClusterHead';
+        else if (requester.registration_type === 'zoneOperationsHead') requestedUserType = 'clusterAdministrativeOfficer';
+      }
 
       if (requestedUserType === 'worker') {
         const { rows, error: partnerError } =
@@ -2798,6 +2867,11 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         if (requester.district) {
           query = query.eq('district', requester.district);
         }
+      } else if (requester.registration_type === 'zoneOperationsHead') {
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
+        }
       } else {
         query = query
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -2853,7 +2927,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead', 'founderChairman'])
         .is('deleted_at', null)
         .single();
 
@@ -2863,8 +2937,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       }
 
       const requestedUserTypeRaw = req.query.user_type as string;
-      const requestedUserType = requestedUserTypeRaw === 'miniclusterhead' ? 'miniClusterHead' : 
-                               (requestedUserTypeRaw || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh'));
+      let requestedUserType = requestedUserTypeRaw || 'sabhasadh';
+      if (requestedUserTypeRaw) {
+        const rawLower = requestedUserTypeRaw.toLowerCase();
+        if (rawLower === 'miniclusterhead') requestedUserType = 'miniClusterHead';
+        else if (rawLower === 'clusteradministrativeofficer') requestedUserType = 'clusterAdministrativeOfficer';
+        else if (rawLower === 'zoneoperationshead') requestedUserType = 'zoneOperationsHead';
+      } else {
+        if (requester.registration_type === 'miniClusterHead') requestedUserType = 'leader';
+        else if (requester.registration_type === 'clusterAdministrativeOfficer') requestedUserType = 'miniClusterHead';
+        else if (requester.registration_type === 'zoneOperationsHead') requestedUserType = 'clusterAdministrativeOfficer';
+      }
 
       let query = supabase
         .from('users')
@@ -2882,6 +2965,11 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         console.log(`[DEBUG] getRejectedMembers - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
         query = query.or(filterStr);
       } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'zoneOperationsHead') {
         query = query.eq('registration_type', requestedUserType);
         if (requester.district) {
           query = query.eq('district', requester.district);
