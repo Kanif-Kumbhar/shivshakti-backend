@@ -24,7 +24,7 @@ router.post(
   '/login',
   loginLimiter,
   ValidatorMiddleware.validate([
-    body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
+    body('email').isEmail().normalizeEmail({ gmail_remove_dots: false }).withMessage('Valid email address is required'),
     body('password')
       .isString()
       .isLength({ min: 6 })
@@ -42,7 +42,7 @@ router.post(
   '/register-self',
   registrationLimiter,
   ValidatorMiddleware.validate([
-    body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
+    body('email').isEmail().normalizeEmail({ gmail_remove_dots: false }).withMessage('Valid email address is required'),
     body('password')
       .isString()
       .isLength({ min: 8 })
@@ -80,7 +80,7 @@ router.post(
       .trim()
       .notEmpty()
       .withMessage('invitation_token is required'),
-    body('email').isEmail().normalizeEmail().withMessage('Valid email address is required'),
+    body('email').isEmail().normalizeEmail({ gmail_remove_dots: false }).withMessage('Valid email address is required'),
     body('password')
       .isString()
       .isLength({ min: 8 })
@@ -132,7 +132,7 @@ router.post(
   '/check-email',
   authLimiter,
   ValidatorMiddleware.validate([
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('email').isEmail().normalizeEmail({ gmail_remove_dots: false }).withMessage('Valid email is required'),
   ]),
   AuthController.checkEmail
 );
@@ -191,7 +191,7 @@ router.post(
     body('target_email')
       .optional()
       .isEmail()
-      .normalizeEmail()
+      .normalizeEmail({ gmail_remove_dots: false })
       .withMessage('Valid email is required for target_email'),
     body('target_phone')
       .optional()

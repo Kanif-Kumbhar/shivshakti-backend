@@ -20,6 +20,10 @@ export class UserController {
     process.env.PARTNER_SUPABASE_TABLE?.trim() || 'partners';
   private static readonly partnerJobsTable =
     process.env.PARTNER_SUPABASE_JOBS_TABLE?.trim() || 'jobs';
+  private static readonly partnerStatsCacheTable =
+    process.env.PARTNER_SUPABASE_STATS_CACHE_TABLE?.trim() || 'partners_stats_cache';
+  private static readonly professionsTable =
+    process.env.PARTNER_SUPABASE_PROFESSIONS_TABLE?.trim() || 'professions';
 
   private static extractStoragePath(url: string | null): string | null {
     if (!url) return null;
@@ -127,8 +131,14 @@ export class UserController {
   static async transformUserWithStats(user: any, requesterType: string): Promise<any> {
     const transformed = await UserController.transformUserWithSignedUrls(user);
 
-    // Flatten vibhag name if joined
-    if (user.vibhags) {
+    // If they have an organizational unit, use that first
+    if (user.organizational_units && user.organizational_units.unit_name) {
+       transformed.unit_name = user.organizational_units.unit_name;
+       transformed.unitName = user.organizational_units.unit_name;
+    }
+
+    // Flatten vibhag name if joined (and no org unit name was found)
+    if (user.vibhags && !transformed.unit_name) {
        transformed.vibhag_name = user.vibhags.vibhag_name;
        transformed.vibhagName = user.vibhags.vibhag_name;
        transformed.unit_name = user.vibhags.vibhag_name;
@@ -248,6 +258,7 @@ export class UserController {
 
     const subtitle =
       UserController.firstString(row, [
+        'profession_name',
         'service_name',
         'service_category',
         'category',
@@ -356,6 +367,141 @@ export class UserController {
     return {
       ...partner,
       photo_url: signedUrl,
+    };
+  }
+
+  private static async mapPartnerToVerificationMember(
+    row: Record<string, any>,
+  ): Promise<any> {
+    const mappedPartner = UserController.mapPartnerRow(row);
+    const partnerWithPhoto = await UserController.transformPartnerWithSignedUrls(
+      mappedPartner,
+    );
+    const partnerType =
+      UserController.firstString(row, [
+        'profession_name',
+        'profession',
+        'service_name',
+        'partner_type',
+        'registration_type',
+        'user_type',
+        'type',
+      ]) || 'worker';
+    const location =
+      UserController.firstString(row, [
+        'address_text',
+        'village',
+        'area',
+        'address',
+        'location',
+      ]) || '';
+    const status =
+      UserController.firstString(row, [
+        'account_status',
+        'status',
+        'partner_status',
+        'verification_status',
+      ]) || 'ACTIVE';
+    const joinedDate =
+      UserController.firstDate(row, ['created_at', 'joined_at', 'createdAt']) ||
+      mappedPartner.lastActivity;
+    const subscriptionEndDate = UserController.firstDate(row, [
+      'subscription_end_date',
+      'subscriptionEndDate',
+      'subscription_ends_at',
+      'subscriptionEndsAt',
+      'subscription_expiry',
+      'subscriptionExpiry',
+      'subscription_expires',
+      'subscriptionExpires',
+      'plan_expires_at',
+      'expires_at',
+      'valid_until',
+    ]);
+    const partnerStats =
+      row.partner_stats && typeof row.partner_stats === 'object'
+        ? row.partner_stats
+        : {};
+
+    return {
+      id: mappedPartner.id,
+      name: mappedPartner.title,
+      full_name: mappedPartner.title,
+      phone: mappedPartner.phone || '',
+      email: mappedPartner.email,
+      work: partnerType.toLowerCase().includes('worker') ? 'worker' : partnerType,
+      registration_type: 'worker',
+      partner_type: partnerType,
+      profession_id: UserController.getPartnerProfessionId(row),
+      profession_name:
+        UserController.firstString(row, [
+          'profession_name',
+          'profession',
+          'service_name',
+          'category',
+          'work_type',
+        ]) || partnerType,
+      district: UserController.firstString(row, ['district', 'city']) || '',
+      village: location,
+      address_text: UserController.firstString(row, ['address_text']) || location,
+      vibhag_name:
+        UserController.firstString(row, [
+          'vibhag_name',
+          'vibhagName',
+          'leader_vibhag',
+          'leaderVibhag',
+        ]) || location,
+      address: UserController.firstString(row, ['address_text', 'address']) || '',
+      gender:
+        UserController.firstString(row, [
+          'gender',
+          'sex',
+          'user_gender',
+          'partner_gender',
+        ]) || null,
+      photo_url: partnerWithPhoto.photo_url,
+      verified_at:
+        UserController.firstDate(row, ['verified_at', 'updated_at', 'created_at']) ||
+        new Date(0).toISOString(),
+      created_at: joinedDate,
+      joined_date: joinedDate,
+      subscription_end_date: subscriptionEndDate,
+      account_status: status,
+      verification_status: 'approved',
+      is_verified: true,
+      revenueValue: mappedPartner.revenueValue,
+      jobsValue: mappedPartner.jobsValue,
+      ratingValue: mappedPartner.ratingValue,
+      total_earnings: UserController.firstNumber(row, [
+        'total_earnings',
+        'total_earning',
+        'earnings',
+        'lifetime_earnings',
+        'total_revenue',
+      ]),
+      total_jobs: UserController.firstNumber(row, [
+        'total_jobs',
+        'jobs_completed',
+        'completed_jobs',
+        'orders_count',
+        'bookings_count',
+      ]),
+      completed_jobs: UserController.firstNumber(row, [
+        'completed_jobs',
+        'completed_job',
+        'jobs_completed',
+        'completed_orders',
+      ]),
+      cancelled_jobs: UserController.firstNumber(row, [
+        'cancelled_jobs',
+        'cancelled_job',
+        'canceled_jobs',
+        'jobs_cancelled',
+      ]),
+      rating: mappedPartner.ratingValue,
+      source: 'partner',
+      partner_stats: partnerStats,
+      raw: row,
     };
   }
 
@@ -502,10 +648,17 @@ export class UserController {
     const rows = ((partnerRows as Record<string, any>[] | null) || []).map(
       (row) => ({ ...row }),
     );
+    const statsRows = await UserController.getPartnerStatsRows();
+    const professionNameById = await UserController.getProfessionNameById();
+    const rowsWithStats = UserController.mergePartnerStatsIntoRows(rows, statsRows);
+    const rowsWithDetails = UserController.mergeProfessionsIntoRows(
+      rowsWithStats,
+      professionNameById,
+    );
 
-    const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rows);
+    const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rowsWithDetails);
     const filteredRows = hasLeaderKeys
-      ? rows.filter((row) =>
+      ? rowsWithDetails.filter((row) =>
           UserController.partnerMatchesLeader(row, {
             id: leader.id,
             auth_uid: leader.auth_uid,
@@ -513,7 +666,7 @@ export class UserController {
             vibhag_id: leader.vibhag_id,
           }),
         )
-      : rows;
+      : rowsWithDetails;
 
     return {
       rows: filteredRows,
@@ -542,6 +695,159 @@ export class UserController {
     }
 
     return Array.from(values);
+  }
+
+  private static partnerStatsMatchesPartner(
+    statsRow: Record<string, any>,
+    partnerIdentityValues: string[],
+  ): boolean {
+    const relationKeys = [
+      'partner_id',
+      'partnerId',
+      'user_id',
+      'userId',
+      'worker_id',
+      'workerId',
+      'provider_id',
+      'service_partner_id',
+      'auth_uid',
+      'phone',
+      'mobile',
+      'email',
+    ];
+
+    for (const key of relationKeys) {
+      const value = statsRow[key];
+      if (value === null || value === undefined) continue;
+      const text = String(value).trim().toLowerCase();
+      if (text && partnerIdentityValues.includes(text)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  private static async getPartnerStatsRows(): Promise<Record<string, any>[]> {
+    const { data, error } = await partnerSupabaseAdmin
+      .schema(UserController.partnerSchema)
+      .from(UserController.partnerStatsCacheTable)
+      .select('*');
+
+    if (error) {
+      console.warn(
+        `⚠️ Failed to fetch ${UserController.partnerStatsCacheTable}: ${error.message}`,
+      );
+      return [];
+    }
+
+    return ((data as Record<string, any>[] | null) || []).map((row) => ({ ...row }));
+  }
+
+  private static mergePartnerStatsIntoRows(
+    rows: Record<string, any>[],
+    statsRows: Record<string, any>[],
+  ): Record<string, any>[] {
+    if (statsRows.length === 0) return rows;
+
+    return rows.map((row) => {
+      const partnerIdentityValues = UserController.getPartnerIdentityValues(row);
+      const stats = statsRows.find((statsRow) =>
+        UserController.partnerStatsMatchesPartner(statsRow, partnerIdentityValues),
+      );
+
+      if (!stats) return row;
+
+      return {
+        ...stats,
+        ...row,
+        partner_stats: stats,
+      };
+    });
+  }
+
+  private static getPartnerProfessionId(row: Record<string, any>): string | null {
+    return UserController.firstString(row, [
+      'profession_id',
+      'professionId',
+      'profession_type_id',
+      'professionTypeId',
+      'partner_type_id',
+      'partnerTypeId',
+      'service_id',
+      'serviceId',
+      'category_id',
+      'categoryId',
+      'work_type_id',
+      'workTypeId',
+    ]);
+  }
+
+  private static getProfessionName(row: Record<string, any>): string | null {
+    return UserController.firstString(row, [
+      'profession_name',
+      'professionName',
+      'name',
+      'title',
+      'service_name',
+      'serviceName',
+      'category_name',
+      'categoryName',
+      'type_name',
+      'typeName',
+    ]);
+  }
+
+  private static async getProfessionNameById(): Promise<Map<string, string>> {
+    const { data, error } = await partnerSupabaseAdmin
+      .schema(UserController.partnerSchema)
+      .from(UserController.professionsTable)
+      .select('*');
+
+    if (error) {
+      console.warn(
+        `⚠️ Failed to fetch ${UserController.professionsTable}: ${error.message}`,
+      );
+      return new Map();
+    }
+
+    const names = new Map<string, string>();
+    for (const profession of (data as Record<string, any>[] | null) || []) {
+      const id = UserController.firstString(profession, [
+        'id',
+        'profession_id',
+        'professionId',
+      ]);
+      const name = UserController.getProfessionName(profession);
+      if (id && name) {
+        names.set(id.trim().toLowerCase(), name);
+      }
+    }
+
+    return names;
+  }
+
+  private static mergeProfessionsIntoRows(
+    rows: Record<string, any>[],
+    professionNameById: Map<string, string>,
+  ): Record<string, any>[] {
+    if (professionNameById.size === 0) return rows;
+
+    return rows.map((row) => {
+      const professionId = UserController.getPartnerProfessionId(row);
+      if (!professionId) return row;
+
+      const professionName = professionNameById.get(
+        professionId.trim().toLowerCase(),
+      );
+      if (!professionName) return row;
+
+      return {
+        ...row,
+        profession_id: professionId,
+        profession_name: professionName,
+      };
+    });
   }
 
   private static findPartnerRowById(
@@ -976,7 +1282,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       if (requestedUserId && requestedUserId !== authenticatedUserId) {
         const { data: authUser, error: authError } = await supabaseAdmin
           .from('users')
-          .select('registration_type, vibhag_id')
+          .select('id, auth_uid, phone, registration_type, vibhag_id')
           .eq('id', authenticatedUserId)
           .single();
 
@@ -994,6 +1300,38 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
 
         if (targetError || !targetUser) {
           console.error('❌ Target user lookup failed:', targetError);
+
+          if (
+            ['leader', 'groupLeaderAssistant', 'miniClusterHead'].includes(
+              authUser.registration_type,
+            )
+          ) {
+            const {
+              rows: visiblePartnerRows,
+              error: partnerRowsError,
+            } = await UserController.getVisiblePartnerRowsForLeader(authUser);
+
+            if (!partnerRowsError) {
+              const partnerRow = UserController.findPartnerRowById(
+                visiblePartnerRows,
+                targetUserId,
+              );
+
+              if (partnerRow) {
+                const partnerProfile =
+                  await UserController.mapPartnerToVerificationMember(partnerRow);
+                ApiResponse.success(
+                  res,
+                  partnerProfile,
+                  'Partner profile fetched successfully',
+                );
+                return;
+              }
+            } else {
+              console.error('❌ Partner lookup failed:', partnerRowsError);
+            }
+          }
+
           ApiResponse.error(res, 'User not found', 404);
           return;
         }
@@ -1395,25 +1733,23 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           }
         }
 
-        const vibhagUnitIds = allUnits
-          .filter((unit: any) => unit.hierarchy_level === 0)
-          .map((unit: any) => unit.id);
+        const allUnitIds = allUnits.map((unit: any) => unit.id);
         
         const unitHeadIds = allUnits
           .filter((unit: any) => unit.head_user_id)
           .map((unit: any) => unit.head_user_id);
 
-        let vibhagUsers: any[] = [];
-        if (vibhagUnitIds.length > 0 || unitHeadIds.length > 0) {
+        let orgUsers: any[] = [];
+        if (allUnitIds.length > 0 || unitHeadIds.length > 0) {
           let extraUsersQuery = supabase
             .from('users')
             .select('id, full_name, registration_type, hierarchy_level, organizational_unit_id, vibhag_id, photo_url')
             .is('deleted_at', null);
           
-          if (vibhagUnitIds.length > 0 && unitHeadIds.length > 0) {
-             extraUsersQuery = extraUsersQuery.or(`vibhag_id.in.(${vibhagUnitIds.join(',')}),id.in.(${unitHeadIds.join(',')})`);
-          } else if (vibhagUnitIds.length > 0) {
-             extraUsersQuery = extraUsersQuery.in('vibhag_id', vibhagUnitIds);
+          if (allUnitIds.length > 0 && unitHeadIds.length > 0) {
+             extraUsersQuery = extraUsersQuery.or(`organizational_unit_id.in.(${allUnitIds.join(',')}),vibhag_id.in.(${allUnitIds.join(',')}),id.in.(${unitHeadIds.join(',')})`);
+          } else if (allUnitIds.length > 0) {
+             extraUsersQuery = extraUsersQuery.or(`organizational_unit_id.in.(${allUnitIds.join(',')}),vibhag_id.in.(${allUnitIds.join(',')})`);
           } else {
              extraUsersQuery = extraUsersQuery.in('id', unitHeadIds);
           }
@@ -1421,18 +1757,18 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           const { data: extraUsers, error: extraUsersError } = await extraUsersQuery;
 
           if (extraUsersError) {
-            console.error('Error fetching vibhag users:', extraUsersError);
+            console.error('Error fetching org users:', extraUsersError);
           } else {
-            vibhagUsers = extraUsers || [];
+            orgUsers = extraUsers || [];
           }
         }
 
         // Also get user's own profile in this directory if not included
         const allUsers = [...(users || [])];
 
-        for (const extraUser of vibhagUsers) {
+        for (const extraUser of orgUsers) {
           const existingUser = allUsers.find((u: any) => u.id === extraUser.id);
-          const matchedUnit = allUnits.find((unit: any) => unit.id === extraUser.vibhag_id);
+          const matchedUnit = allUnits.find((unit: any) => unit.id === extraUser.organizational_unit_id || unit.id === extraUser.vibhag_id);
           
           if (existingUser) {
             // Update existing user with vibhag_id if missing
@@ -1824,7 +2160,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead', 'founderChairman'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -1834,7 +2170,18 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+      const requestedUserTypeRaw = req.query.user_type as string;
+      let requestedUserType = requestedUserTypeRaw || 'sabhasadh';
+      if (requestedUserTypeRaw) {
+        const rawLower = requestedUserTypeRaw.toLowerCase();
+        if (rawLower === 'miniclusterhead') requestedUserType = 'miniClusterHead';
+        else if (rawLower === 'clusteradministrativeofficer') requestedUserType = 'clusterAdministrativeOfficer';
+        else if (rawLower === 'zoneoperationshead') requestedUserType = 'zoneOperationsHead';
+      } else {
+        if (requester.registration_type === 'miniClusterHead') requestedUserType = 'leader';
+        else if (requester.registration_type === 'clusterAdministrativeOfficer') requestedUserType = 'miniClusterHead';
+        else if (requester.registration_type === 'zoneOperationsHead') requestedUserType = 'clusterAdministrativeOfficer';
+      }
 
       let query = supabase
         .from('users')
@@ -1857,7 +2204,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           created_at,
           account_status,
           vibhag_id,
-          vibhags!users_vibhag_id_fkey(vibhag_name)
+          organizational_unit_id,
+          vibhags!users_vibhag_id_fkey(vibhag_name),
+          organizational_units!users_organizational_unit_id_fkey(unit_name)
         `,
           { count: 'exact' }
         )
@@ -1879,6 +2228,18 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           query = query.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
         } else {
           query = query.eq('superior_id', requester.id);
+        }
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        // Cluster Head sees mini cluster heads in their district
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'zoneOperationsHead') {
+        // Zone Head sees cluster heads in their district
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
         }
       } else {
         // Leaders see sabhasadh in their district/village
@@ -1944,7 +2305,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, registration_type, district, village, full_name, vibhag_id, mini_cluster')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'miniClusterHead'])
+        .in('registration_type', ['leader', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -1961,7 +2322,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .eq('verification_status', 'pending')
         .is('deleted_at', null);
 
-      if (requester.registration_type === 'miniClusterHead') {
+      if (requester.registration_type === 'zoneOperationsHead') {
+        memberQuery = memberQuery.eq('registration_type', 'clusterAdministrativeOfficer');
+        if (requester.district) {
+          memberQuery = memberQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        memberQuery = memberQuery.eq('registration_type', 'miniClusterHead');
+        if (requester.district) {
+          memberQuery = memberQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'miniClusterHead') {
         memberQuery = memberQuery.eq('registration_type', 'leader');
 
         if (requester.vibhag_id && requester.vibhag_id !== 'null') {
@@ -1992,7 +2363,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           verification_status: 'approved',
           verified_by: leaderId,
           verified_at: new Date().toISOString(),
-          verification_notes: `Approved by ${requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}`,
+          verification_notes: `Approved by ${requester.registration_type === 'zoneOperationsHead' ? 'Zone Head' : requester.registration_type === 'clusterAdministrativeOfficer' ? 'Cluster Head' : requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', memberIdToApprove)
@@ -2052,7 +2423,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, registration_type, district, village, full_name, vibhag_id, mini_cluster')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'miniClusterHead'])
+        .in('registration_type', ['leader', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -2069,7 +2440,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .eq('verification_status', 'pending')
         .is('deleted_at', null);
 
-      if (requester.registration_type === 'miniClusterHead') {
+      if (requester.registration_type === 'zoneOperationsHead') {
+        memberQuery = memberQuery.eq('registration_type', 'clusterAdministrativeOfficer');
+        if (requester.district) {
+          memberQuery = memberQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        memberQuery = memberQuery.eq('registration_type', 'miniClusterHead');
+        if (requester.district) {
+          memberQuery = memberQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'miniClusterHead') {
         memberQuery = memberQuery.eq('registration_type', 'leader');
 
         if (requester.vibhag_id && requester.vibhag_id !== 'null') {
@@ -2100,7 +2481,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           verification_status: 'rejected',
           verified_by: leaderId,
           verified_at: new Date().toISOString(),
-          verification_notes: `Rejected by ${requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}\nReason: ${rejectionReasonText.trim()}`,
+          verification_notes: `Rejected by ${requester.registration_type === 'zoneOperationsHead' ? 'Zone Head' : requester.registration_type === 'clusterAdministrativeOfficer' ? 'Cluster Head' : requester.registration_type === 'miniClusterHead' ? 'Mini Cluster Head' : 'Leader'}: ${requester.full_name}\nReason: ${rejectionReasonText.trim()}`,
           updated_at: new Date().toISOString(),
         })
         .eq('id', memberIdToReject)
@@ -2235,7 +2616,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead', 'founderChairman'])
         .is('deleted_at', null)
         .single();
 
@@ -2244,7 +2625,18 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+      const requestedUserTypeRaw = req.query.user_type as string;
+      let requestedUserType = requestedUserTypeRaw || 'sabhasadh';
+      if (requestedUserTypeRaw) {
+        const rawLower = requestedUserTypeRaw.toLowerCase();
+        if (rawLower === 'miniclusterhead') requestedUserType = 'miniClusterHead';
+        else if (rawLower === 'clusteradministrativeofficer') requestedUserType = 'clusterAdministrativeOfficer';
+        else if (rawLower === 'zoneoperationshead') requestedUserType = 'zoneOperationsHead';
+      } else {
+        if (requester.registration_type === 'miniClusterHead') requestedUserType = 'leader';
+        else if (requester.registration_type === 'clusterAdministrativeOfficer') requestedUserType = 'miniClusterHead';
+        else if (requester.registration_type === 'zoneOperationsHead') requestedUserType = 'clusterAdministrativeOfficer';
+      }
 
       let baseQuery = supabase
         .from('users')
@@ -2259,6 +2651,16 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         const filterStr = `superior_id.eq.${requester.id},district.eq.${requester.district}`;
         console.log(`[DEBUG] getVerificationStats - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
         baseQuery = baseQuery.or(filterStr);
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        baseQuery = baseQuery.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          baseQuery = baseQuery.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'zoneOperationsHead') {
+        baseQuery = baseQuery.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          baseQuery = baseQuery.eq('district', requester.district);
+        }
       } else {
         baseQuery = baseQuery
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -2277,7 +2679,11 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           approved: approved || 0,
           rejected: rejected || 0,
           total: (pending || 0) + (approved || 0) + (rejected || 0),
-          jurisdiction: requester.registration_type === 'miniClusterHead' ? { vibhag_id: requester.vibhag_id } : { district: requester.district, village: requester.village },
+          jurisdiction: requester.registration_type === 'miniClusterHead' 
+            ? { vibhag_id: requester.vibhag_id } 
+            : ['clusterAdministrativeOfficer', 'zoneOperationsHead'].includes(requester.registration_type)
+            ? { district: requester.district }
+            : { district: requester.district, village: requester.village },
         },
         'Statistics fetched successfully'
       );
@@ -2305,7 +2711,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead', 'founderChairman' ])
         .eq('is_active', true)
         .is('deleted_at', null)
         .single();
@@ -2315,7 +2721,101 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+      const requestedUserTypeRaw = req.query.user_type as string;
+      let requestedUserType = requestedUserTypeRaw || 'sabhasadh';
+      if (requestedUserTypeRaw) {
+        const rawLower = requestedUserTypeRaw.toLowerCase();
+        if (rawLower === 'miniclusterhead') requestedUserType = 'miniClusterHead';
+        else if (rawLower === 'clusteradministrativeofficer') requestedUserType = 'clusterAdministrativeOfficer';
+        else if (rawLower === 'zoneoperationshead') requestedUserType = 'zoneOperationsHead';
+      } else {
+        if (requester.registration_type === 'miniClusterHead') requestedUserType = 'leader';
+        else if (requester.registration_type === 'clusterAdministrativeOfficer') requestedUserType = 'miniClusterHead';
+        else if (requester.registration_type === 'zoneOperationsHead') requestedUserType = 'clusterAdministrativeOfficer';
+      }
+
+      if (requestedUserType === 'worker') {
+        const { rows, error: partnerError } =
+          await UserController.getVisiblePartnerRowsForLeader(requester);
+
+        if (partnerError) {
+          ApiResponse.error(
+            res,
+            `Failed to fetch verified workers: ${partnerError.message}`,
+            500,
+          );
+          return;
+        }
+
+        const activeWorkerRows = rows.filter((row) => {
+          const isDeleted =
+            row.is_deleted === true ||
+            Boolean(row.deleted_at) ||
+            String(row.status || '').trim().toLowerCase() === 'deleted';
+          if (isDeleted) return false;
+
+          const partnerType = (
+            UserController.firstString(row, [
+              'partner_type',
+              'registration_type',
+              'user_type',
+              'type',
+            ]) || ''
+          ).toLowerCase();
+          if (partnerType && !partnerType.includes('worker')) return false;
+
+          const status = (
+            UserController.firstString(row, [
+              'verification_status',
+              'account_status',
+              'status',
+              'partner_status',
+            ]) || ''
+          ).toLowerCase();
+
+          return ['approved', 'verified', 'active'].some((value) =>
+            status.includes(value),
+          );
+        });
+
+        const transformedWorkers = await Promise.all(
+          activeWorkerRows.map(async (row) => {
+            const worker = await UserController.mapPartnerToVerificationMember(row);
+            return {
+              ...worker,
+              district: requester.district || worker.district,
+              vibhag_id: requester.vibhag_id || worker.vibhag_id,
+              vibhag_name: requester.village || worker.vibhag_name,
+              village: requester.village || worker.village,
+            };
+          }),
+        );
+        transformedWorkers.sort(
+          (left, right) =>
+            new Date(right.verified_at).getTime() -
+            new Date(left.verified_at).getTime(),
+        );
+
+        const total = transformedWorkers.length;
+        const pagedWorkers = transformedWorkers.slice(offset, offset + limit);
+
+        ApiResponse.success(
+          res,
+          {
+            members: pagedWorkers,
+            count: pagedWorkers.length,
+            pagination: {
+              page,
+              limit,
+              total,
+              totalPages: Math.ceil(total / limit),
+              hasMore: offset + limit < total,
+            },
+          },
+          'Verified workers fetched successfully'
+        );
+        return;
+      }
 
       let query = supabase
         .from('users')
@@ -2339,7 +2839,9 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           verified_by,
           account_status,
           vibhag_id,
-          vibhags!users_vibhag_id_fkey(vibhag_name)
+          organizational_unit_id,
+          vibhags!users_vibhag_id_fkey(vibhag_name),
+          organizational_units!users_organizational_unit_id_fkey(unit_name)
         `,
           { count: 'exact' }
         )
@@ -2359,6 +2861,16 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
           query = query.or(`superior_id.eq.${requester.id},district.eq.${requester.district}`);
         } else {
           query = query.eq('superior_id', requester.id);
+        }
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'zoneOperationsHead') {
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
         }
       } else {
         query = query
@@ -2415,7 +2927,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         .from('users')
         .select('id, full_name, district, village, registration_type, mini_cluster, vibhag_id')
         .eq('id', leaderId)
-        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'founderChairman'])
+        .in('registration_type', ['leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead', 'founderChairman'])
         .is('deleted_at', null)
         .single();
 
@@ -2424,11 +2936,22 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         return;
       }
 
-      const requestedUserType = req.query.user_type as string || (requester.registration_type === 'miniClusterHead' ? 'leader' : 'sabhasadh');
+      const requestedUserTypeRaw = req.query.user_type as string;
+      let requestedUserType = requestedUserTypeRaw || 'sabhasadh';
+      if (requestedUserTypeRaw) {
+        const rawLower = requestedUserTypeRaw.toLowerCase();
+        if (rawLower === 'miniclusterhead') requestedUserType = 'miniClusterHead';
+        else if (rawLower === 'clusteradministrativeofficer') requestedUserType = 'clusterAdministrativeOfficer';
+        else if (rawLower === 'zoneoperationshead') requestedUserType = 'zoneOperationsHead';
+      } else {
+        if (requester.registration_type === 'miniClusterHead') requestedUserType = 'leader';
+        else if (requester.registration_type === 'clusterAdministrativeOfficer') requestedUserType = 'miniClusterHead';
+        else if (requester.registration_type === 'zoneOperationsHead') requestedUserType = 'clusterAdministrativeOfficer';
+      }
 
       let query = supabase
         .from('users')
-        .select('*, vibhags!users_vibhag_id_fkey (vibhag_name)')
+        .select('*, vibhags!users_vibhag_id_fkey (vibhag_name), organizational_units!users_organizational_unit_id_fkey(unit_name)')
         .eq('verification_status', 'rejected')
         .is('deleted_at', null);
 
@@ -2441,6 +2964,16 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
         const filterStr = `superior_id.eq.${requester.id},district.eq.${requester.district}`;
         console.log(`[DEBUG] getRejectedMembers - MCH: ${requester.full_name}, district: ${requester.district}, filter: ${filterStr}`);
         query = query.or(filterStr);
+      } else if (requester.registration_type === 'clusterAdministrativeOfficer') {
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
+        }
+      } else if (requester.registration_type === 'zoneOperationsHead') {
+        query = query.eq('registration_type', requestedUserType);
+        if (requester.district) {
+          query = query.eq('district', requester.district);
+        }
       } else {
         query = query
           .in('registration_type', ['sabhasadh', 'secretary', 'treasurer'])
@@ -2669,10 +3202,17 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
       const rows = ((partnerRows as Record<string, any>[] | null) || []).map(
         (row) => ({ ...row }),
       );
+      const statsRows = await UserController.getPartnerStatsRows();
+      const professionNameById = await UserController.getProfessionNameById();
+      const rowsWithStats = UserController.mergePartnerStatsIntoRows(rows, statsRows);
+      const rowsWithDetails = UserController.mergeProfessionsIntoRows(
+        rowsWithStats,
+        professionNameById,
+      );
 
-      const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rows);
+      const hasLeaderKeys = UserController.partnerRowsContainLeaderKeys(rowsWithDetails);
       const filteredRows = hasLeaderKeys
-        ? rows.filter((row) =>
+        ? rowsWithDetails.filter((row) =>
             UserController.partnerMatchesLeader(row, {
               id: leader.id,
               auth_uid: leader.auth_uid,
@@ -2680,7 +3220,7 @@ static resubmitVerification = async (req: Request, res: Response): Promise<void>
               vibhag_id: leader.vibhag_id,
             }),
           )
-        : rows;
+        : rowsWithDetails;
 
       let partners: any[] = await Promise.all(
         filteredRows.map(async (row) => {

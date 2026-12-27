@@ -442,12 +442,11 @@ export class AuthController {
         superior_resolution_status: superiorResolutionStatus,
         intended_superior_level: intendedSuperiorLevel,
         is_active: true,
-        // ✅ Only chairman is auto-verified
-        // leader, groupLeaderAssistant, sabhasadh all wait for manual verification
-        is_verified: isChairman,
-        verification_status: isChairman ? 'approved' : 'pending',
+        // Chairman is marked verified after insert so verified_by can reference the new row.
+        is_verified: false,
+        verification_status: 'pending',
         verified_by: null,
-        verified_at: isChairman ? new Date().toISOString() : null,
+        verified_at: null,
         verification_notes: null,
       })
       .select('id, email, phone, full_name, registration_type, hierarchy_level, is_verified, verification_status')
@@ -460,6 +459,28 @@ export class AuthController {
         message: `Failed to create user profile: ${insertError?.message ?? 'unknown error'}`,
       });
       return;
+    }
+
+    if (isChairman) {
+      const { error: chairmanVerifyError } = await supabaseAdmin
+        .from('users')
+        .update({
+          is_verified: true,
+          verification_status: 'approved',
+          verified_by: newUser.id,
+          verified_at: new Date().toISOString(),
+        })
+        .eq('id', newUser.id);
+
+      if (chairmanVerifyError) {
+        await supabaseAdmin.from('users').delete().eq('id', newUser.id);
+        await supabase.auth.admin.deleteUser(authUid);
+        res.status(500).json({
+          success: false,
+          message: `Failed to verify chairman profile: ${chairmanVerifyError.message}`,
+        });
+        return;
+      }
     }
 
     // For Leader — create vibhag + optionally link MC Head org unit
@@ -628,26 +649,35 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
     }
 
     // ── Hierarchy permission check ───────────────────────
-    const isFounderChairman = caller.registration_type === 'founderChairman';
-    const isCTO = caller.registration_type === 'cto';
-    const canCreateSameLevel = isFounderChairman || isCTO;
+    const HEAD_ROLES = [
+      'founderChairman',
+      'ceo',
+      'cto',
+      'cfo',
+      'coo',
+      'chro',
+      'cmo',
+      'stateAdministrativeOfficer',
+      'divisionalOperationsHead',
+      'zoneOperationsHead',
+      'clusterAdministrativeOfficer',
+      'miniClusterHead',
+    ];
+    const isCallerHead = HEAD_ROLES.includes(caller.registration_type);
 
-    if (canCreateSameLevel) {
-      if (targetLevel > caller.hierarchy_level) {
-        res.status(403).json({
-          success: false,
-          message: `You can only invite users at your level (${caller.hierarchy_level}) or below. The role "${registration_type}" is at level ${targetLevel}.`,
-        });
-        return;
-      }
-    } else {
-      if (targetLevel >= caller.hierarchy_level) {
-        res.status(403).json({
-          success: false,
-          message: `You can only invite users below your level (${caller.hierarchy_level}). The role "${registration_type}" is at level ${targetLevel}.`,
-        });
-        return;
-      }
+    let isAllowed = false;
+    if (targetLevel === caller.hierarchy_level - 1) {
+      isAllowed = true;
+    } else if (isCallerHead && targetLevel === caller.hierarchy_level && registration_type !== caller.registration_type) {
+      isAllowed = true;
+    }
+
+    if (!isAllowed) {
+      res.status(403).json({
+        success: false,
+        message: `You do not have permission to invite a "${registration_type}" (level ${targetLevel}).`,
+      });
+      return;
     }
 
     // ── Check for duplicate pending invitation ───────────
@@ -850,7 +880,8 @@ static async inviteUser(req: Request, res: Response): Promise<void> {
     // Validate invitation token
     const invitation = await InvitationService.validateToken(invitation_token);
 
-    if (invitation.target_email && invitation.target_email.toLowerCase() !== normalizedEmail) {
+    if (invitation.target_email && invitation.target_email.toLowerCase().trim() !== normalizedEmail) {
+      console.log(`Email mismatch! Expected: '${invitation.target_email.toLowerCase().trim()}', Got: '${normalizedEmail}'`);
       res.status(400).json({
         success: false,
         message:

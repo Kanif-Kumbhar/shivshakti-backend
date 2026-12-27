@@ -125,31 +125,31 @@ router.get(
 
 router.get(
   '/verification/pending',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'),
   UserController.getPendingMembers
 );
 
 router.get(
   '/verification/stats',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'),
   UserController.getVerificationStats
 );
 
 router.get(
   '/verification/approved',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'),
   UserController.getVerifiedMembers
 );
 
 router.get(
   '/verification/rejected',
-  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead'),
+  AuthMiddleware.requireRole('leader', 'groupLeaderAssistant', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'),
   UserController.getRejectedMembers
 );
 
 router.post(
   '/verification/approve',
-  AuthMiddleware.requireRole('leader', 'miniClusterHead'),
+  AuthMiddleware.requireRole('leader', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'),
   ValidatorMiddleware.validate([
     body('member_id').optional().isString().notEmpty(),
     body('memberId').optional().isString().notEmpty(),
@@ -159,7 +159,7 @@ router.post(
 
 router.post(
   '/verification/reject',
-  AuthMiddleware.requireRole('leader', 'miniClusterHead'),
+  AuthMiddleware.requireRole('leader', 'miniClusterHead', 'clusterAdministrativeOfficer', 'zoneOperationsHead'),
   ValidatorMiddleware.validate([
     body('member_id').optional().isString().notEmpty(),
     body('memberId').optional().isString().notEmpty(),
